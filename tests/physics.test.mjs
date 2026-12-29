@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FIXED_DT, R, L_CHAIN, createRng } from '../src/constants.js';
+import { FIXED_DT, R, rRing, L_CHAIN, createRng, qRot } from '../src/constants.js';
 import {
   createSimState,
   resetPhysics,
@@ -10,7 +10,9 @@ import {
   startMoveZ,
   stopMoveZ,
   stepSub,
-  advanceSimulation
+  stepDemo,
+  advanceSimulation,
+  getHeadLowY
 } from '../src/physics.js';
 
 function cloneIdealState(seed = 42) {
@@ -107,7 +109,6 @@ test('3. クーロン摩擦：高摩擦(0.6)は低摩擦(0.1)より明確に速�
 });
 
 test('4. ねじり復元バネ(yaw)：横倒し特異点とチェーンたるみ状態で暴発・不自然な回転をしない', () => {
-  // 横倒し（ローカルX軸をほぼ鉛直向きに配置、チェーンたるみ状態）
   const S = cloneIdealState(33);
   S.hx = 0;
   S.hz = 0;
@@ -142,7 +143,6 @@ test('5. NaN回復ガード：plateLift/plateVel や位置へ NaN が混入し�
   assert.ok(Number.isFinite(S.vx) && Number.isFinite(S.vy) && Number.isFinite(S.vz));
   assert.ok(Number.isFinite(S.qx) && Number.isFinite(S.qy) && Number.isFinite(S.qz) && Number.isFinite(S.qw));
 
-  // さらに数ステップ進めても NaN が再発しないこと
   for (let i = 0; i < 20; i++) stepSub(S, FIXED_DT);
   assert.ok(Number.isFinite(S.plateLift) && Number.isFinite(S.plateVel));
 });
@@ -152,7 +152,6 @@ test('6. 単振り子周期検算：外乱0%・小振幅の自由振動周期が
   S.hx = 0;
   S.hz = 0;
   S.hy = 48.0;
-  // 小角 θ = 0.12 rad の1次モード近傍から静止解放
   const theta = 0.12;
   const effLen = L_CHAIN + R;
   S.px = effLen * Math.sin(theta);
@@ -194,7 +193,6 @@ test('7. リフト獲得判定：非接触上昇では獲得にならず、plate
   assert.equal(S.win, false);
   assert.equal(S.everHookHit, false);
 
-  // 物理リフト到達時の判定
   const S2 = cloneIdealState(124);
   S2.hy = S2.homeY - 0.5;
   S2.phase = 'UP';
@@ -205,4 +203,50 @@ test('7. リフト獲得判定：非接触上昇では獲得にならず、plate
   }
   assert.equal(S2.phase, 'RESULT');
   assert.equal(S2.win, true);
+});
+
+test('8. v4.5挙動検算：既定の深さ(上部少し浮き)・1秒停止・鎖回転・良い例/悪い例デモが仕様通りに動作する', () => {
+  const S = cloneIdealState(200);
+  assert.equal(S.targetAngleDeg, 6);
+  assert.equal(S.pauseSec, 1.0);
+  // 0°設定まで下げられること
+  S.targetAngleDeg = 0;
+  assert.ok(Math.abs(getHeadLowY(S) - (L_CHAIN + rRing)) < 1e-6);
+
+  // 下端停止が pauseSec(1.0s) に従うこと
+  const S_pause = cloneIdealState(201);
+  S_pause.phase = 'PAUSE';
+  S_pause.hy = getHeadLowY(S_pause);
+  S_pause.timer = 0;
+  for (let i = 0; i < 470; i++) stepSub(S_pause, FIXED_DT);
+  assert.equal(S_pause.phase, 'PAUSE', 'should remain in PAUSE before 1.0s');
+  for (let i = 0; i < 20; i++) stepSub(S_pause, FIXED_DT);
+  assert.equal(S_pause.phase, 'UP', 'should transition to UP after 1.0s');
+
+  // 良い例デモ：移動中の鎖による自然な回転＋物理リフト獲得
+  const S_good = cloneIdealState(202);
+  S_good.demo = { type: 'good', step: 'X', timer: 0 };
+  let maxYawDeg = 0;
+  const v = [0, 0, 0];
+  for (let i = 0; i < 480 * 14 && S_good.phase !== 'RESULT'; i++) {
+    stepDemo(S_good, FIXED_DT);
+    stepSub(S_good, FIXED_DT);
+    qRot(1, 0, 0, S_good.qx, S_good.qy, S_good.qz, S_good.qw, v);
+    const yawDeg = Math.abs(Math.atan2(-v[2], v[0]) * 180 / Math.PI);
+    if (yawDeg > maxYawDeg) maxYawDeg = yawDeg;
+  }
+  assert.equal(S_good.phase, 'RESULT');
+  assert.equal(S_good.win, true, `good demo should win, maxLift=${S_good.maxLift}`);
+  assert.ok(S_good.maxLift >= 4.5, `good demo maxLift should >= 4.5, got ${S_good.maxLift}`);
+  assert.ok(maxYawDeg >= 8.0, `ring should visibly rotate via chain coupling, got maxYaw=${maxYawDeg.toFixed(1)}deg`);
+
+  // 悪い例デモ：非獲得
+  const S_bad = cloneIdealState(203);
+  S_bad.demo = { type: 'bad', step: 'X', timer: 0 };
+  for (let i = 0; i < 480 * 14 && S_bad.phase !== 'RESULT'; i++) {
+    stepDemo(S_bad, FIXED_DT);
+    stepSub(S_bad, FIXED_DT);
+  }
+  assert.equal(S_bad.phase, 'RESULT');
+  assert.equal(S_bad.win, false, `bad demo should not win, maxLift=${S_bad.maxLift}`);
 });

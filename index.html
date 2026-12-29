@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>フック設定（リングフック）3D剛体物理シミュレーター v4.4</title>
+  <title>フック設定（リングフック）3D剛体物理シミュレーター v4.5</title>
 </head>
 <body>
 
@@ -20,9 +20,9 @@
   <!-- 上部スリムヘッダー -->
   <header id="topHeader">
     <div class="hdr-title">
-      <span class="ver-badge">v4.4</span>
+      <span class="ver-badge">v4.5</span>
       <span>フック設定 3D物理シミュレーター</span>
-      <span class="long-title" style="color:#64748b;font-weight:600;">（固定480Hz・分割構成）</span>
+      <span class="long-title" style="color:#64748b;font-weight:600;">（自然振り子・鎖回転・下端1秒停止）</span>
     </div>
     <div class="hdr-tools">
       <button class="chip-btn" id="btnCol">コライダー表示</button>
@@ -105,7 +105,7 @@
   <!-- 折りたたみ設定ドロワー -->
   <aside id="drawer">
     <div class="drawer-head">
-      <span>台・距離・ブレ設定 (v4.4)</span>
+      <span>台・距離・ブレ設定 (v4.5)</span>
       <button class="chip-btn" id="btnCloseDrawer">閉じる</button>
     </div>
     <div class="drawer-body">
@@ -131,8 +131,12 @@
 
       <div class="sec-title">台・下降・フック設定</div>
       <div class="sl-row">
-        <div class="sl-lbl"><span>下降目標角 α</span><span class="sl-val" id="valTargetAngle">45°</span></div>
-        <input id="slTargetAngle" type="range" min="15" max="80" step="1" value="45" />
+        <div class="sl-lbl"><span>下降目標角 α（上部浮き目安）</span><span class="sl-val" id="valTargetAngle">6° (約1.5cm)</span></div>
+        <input id="slTargetAngle" type="range" min="0" max="75" step="1" value="6" />
+      </div>
+      <div class="sl-row">
+        <div class="sl-lbl"><span>下端での停止時間</span><span class="sl-val" id="valPauseSec">1.00 s</span></div>
+        <input id="slPauseSec" type="range" min="0.3" max="2.0" step="0.05" value="1.0" />
       </div>
       <div class="sl-row">
         <div class="sl-lbl"><span>下降速度 v_down</span><span class="sl-val" id="valDownSpd">8.5 cm/s</span></div>
@@ -175,9 +179,9 @@
       </div>
 
       <div class="note-box">
-        <b>3D物理仕様と近似の限界：</b><br>
-        ・<b>厳密計算：</b>固定480Hz・4反復の6-DOF XPBD剛体物理。片側チェーン拘束、32点リング対プレート床（回転速度込みクーロン摩擦）、24分割リングカプセル対7分割 <code>HOOK_PTS</code> フックカプセルの3D線分最短距離衝突、実プレート質量リフト（<code>plateLift &ge; 4.5cm</code>で獲得）を計算。<br>
-        ・<b>近似部分：</b>22粒ボールチェーンは1コマずつの剛体衝突ではなく片側拘束＋たるみ表現、ねじり微回転はチェーン張力連動のバネ・ダンパー＋確率外乱による近似です。
+        <b>3D物理仕様と近似の限界 (v4.5)：</b><br>
+        ・<b>厳密計算：</b>固定480Hz・4反復の6-DOF XPBD剛体物理。片側チェーン拘束、低空気抵抗の自然振り子、32点リング対プレート床（回転速度込みクーロン摩擦）、24分割リングカプセル対7分割 <code>HOOK_PTS</code> フックカプセルの3D線分最短距離衝突、実プレート質量リフト（<code>plateLift &ge; 4.5cm</code>で獲得）を計算。<br>
+        ・<b>近似部分：</b>22粒ボールチェーンは1コマずつの剛体衝突ではなく片側拘束＋たるみ表現、鎖による回転は低剛性ねじりバネ＋加減速/斜め揺れカップリング＋確率外乱による近似です。
       </div>
     </div>
   </aside>

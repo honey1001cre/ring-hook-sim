@@ -1,4 +1,4 @@
-// 6-DOF XPBD剛体物理コア（DOM / Three.js 完全非依存・Web Worker対応設計）
+// 6-DOF XPBD剛体物理コア v4.5（DOM / Three.js 完全非依存・Web Worker対応設計）
 
 import {
   G,
@@ -44,9 +44,19 @@ import {
   segSin
 } from './constants.js';
 
-const SIGMA_VIB = 4.5;         // cm / s^(3/2) 相当（sqrt(h)スケール）
-const SIGMA_TWIST = 0.65;      // rad / s^(3/2) 相当（sqrt(h)スケール）
-const CONTACT_DAMP_RATE = 3.8; // 1/s（60fps旧0.992^480に相当するFPS独立指数減衰）
+const SIGMA_VIB = 4.5;          // cm / s^(3/2) 相当（sqrt(h)スケール）
+const SIGMA_TWIST = 0.50;       // rad / s^(3/2) 相当（sqrt(h)スケール）
+const LIN_DAMP_RATE = 0.09;     // 1/s（鉄リングの自然な空気抵抗）
+const ANG_DAMP_RATE = 0.22;     // 1/s（振り子傾きを阻害しない回転減衰）
+const CONTACT_DAMP_RATE = 3.8;  // 1/s（FPS独立の接触時エネルギー減衰）
+
+// 鎖のねじり復元・回転カップリング（実機の柔らかいボールチェーン/スイベル相当）
+const YAW_SPRING_K = 1.4;       // rad/s^2 per rad
+const YAW_DAMP_C = 0.55;        // 1/s
+const YAW_MOVE_TORQUE = 0.032;  // ヘッド加減速からのねじれ誘起
+const YAW_SWING_COUPLE = 0.045; // 斜め揺れ時の異方性回転カップリング
+
+const ACCUM_EPS = 1e-12;
 
 export function createSimState(options = {}) {
   const rng = typeof options.rng === 'function' ? options.rng : Math.random;
@@ -56,11 +66,12 @@ export function createSimState(options = {}) {
     // 乱数源（テスト・Monte Carlo用に差し替え可能）
     rng,
 
-    // 台・距離設定（実機標準デフォルト）
+    // 台・距離設定（実機標準デフォルト v4.5）
     homeX: -22.0,
     homeZ: 20.0,
-    homeY: 48.0, // リング下端中心=18cm、フック外径との実隙間約14.6cm
-    targetAngleDeg: 45,
+    homeY: 48.0,        // リング下端中心=18cm、フック外径との実隙間約14.6cm
+    targetAngleDeg: 6,  // リング上部が面から約1.4〜1.6cm少し浮く深さ
+    pauseSec: 1.0,      // 下降しきった後の下端停止時間 (s)
     vDown: 8.5,
     tDelay: 0.15,
     plateFriction: 0.22,
@@ -155,10 +166,16 @@ export function setMouthScale(S, mouthScale) {
 }
 
 export function getHeadLowY(S) {
-  // 目標傾き角 α (15°〜80°) からリング上端高さ h = 2R * sin(α) -> headLowY = L_CHAIN + h
-  const rad = clamp(S.targetAngleDeg, 15, 80) * Math.PI / 180;
+  // 目標傾き角 α (0°〜80°) からリング上端高さ h = 2R * sin(α) -> headLowY = L_CHAIN + h + rRing
+  const rad = clamp(S.targetAngleDeg, 0, 80) * Math.PI / 180;
   const hPin = 2.0 * R * Math.sin(rad) + rRing;
   return L_CHAIN + hPin;
+}
+
+export function getEstimatedTopFloatCm(targetAngleDeg) {
+  // 3D接地時の鎖のわずかな傾き分(+0.45cm)を含めた上部浮き幅目安
+  const rad = clamp(targetAngleDeg, 0, 80) * Math.PI / 180;
+  return 2.0 * R * Math.sin(rad) + 0.45;
 }
 
 export function getRingHookClearance(S) {
@@ -384,7 +401,9 @@ export function resetPhysics(S, hard = false) {
 export function stepDemo(S, dt) {
   if (!S.demo) return;
   const d = S.demo;
-  const targetX = d.type === 'good' ? 2.2 : 0.0;
+  // v4.5 フル物理検算済み: good(3.2, wait 0.90s) は許容窓中央で安定リフト、bad(0.0, wait 0.20s) は非獲得
+  const targetX = d.type === 'good' ? 3.2 : 0.0;
+  const waitDur = d.type === 'good' ? 0.90 : 0.20;
   if (d.step === 'X') {
     if (S.phase === 'IDLE') startMoveX(S);
     if (S.hx >= targetX) {
@@ -394,10 +413,7 @@ export function stepDemo(S, dt) {
     }
   } else if (d.step === 'WAIT') {
     d.timer += dt;
-    const go = d.type === 'bad'
-      ? d.timer >= 0.14
-      : (d.timer >= 0.16 && S.px < S.hx - 0.35 && S.vx < 0);
-    if (go || d.timer > 2.2) {
+    if (d.timer >= waitDur) {
       startMoveZ(S);
       d.step = 'Z';
     }
@@ -428,6 +444,7 @@ export function stepSub(S, h = FIXED_DT) {
   S.hz = clamp(S.hz + S.hvz * h, BOUND_Z_MIN, BOUND_Z_MAX);
 
   const lowY = getHeadLowY(S);
+  const pauseDuration = clamp(S.pauseSec, 0.1, 5.0);
   if (S.phase === 'LAG') {
     S.timer += h;
     if (S.timer >= S.effectiveDelay) {
@@ -443,7 +460,7 @@ export function stepSub(S, h = FIXED_DT) {
     }
   } else if (S.phase === 'PAUSE') {
     S.timer += h;
-    if (S.timer >= 0.40) {
+    if (S.timer >= pauseDuration) {
       S.phase = 'UP';
       S.timer = 0;
     }
@@ -488,10 +505,10 @@ export function stepSub(S, h = FIXED_DT) {
   S.pqw = safePqw;
   S.platePrevLift = safePrevLift;
 
-  // 予測ステップ（sqrt(h)スケールの確率外乱）
+  // 予測ステップ（低空気抵抗の自然振り子＋sqrt(h)スケールの確率外乱）
   const sqrtH = Math.sqrt(h);
-  const linDamp = Math.exp(-0.42 * h);
-  const angDamp = Math.exp(-1.7 * h);
+  const linDamp = Math.exp(-LIN_DAMP_RATE * h);
+  const angDamp = Math.exp(-ANG_DAMP_RATE * h);
   const dvVibX = S.nVib > 0 ? randn(S.rng) * SIGMA_VIB * S.nVib * sqrtH : 0;
   const dvVibZ = S.nVib > 0 ? randn(S.rng) * SIGMA_VIB * S.nVib * sqrtH : 0;
   S.vx = (S.vx + dvVibX) * linDamp;
@@ -501,7 +518,7 @@ export function stepSub(S, h = FIXED_DT) {
   S.wy *= angDamp;
   S.wz *= angDamp;
 
-  // チェーン張力連動・特異点ガード付きねじり復元バネ
+  // チェーン張力連動・特異点ガード付きの自然なねじり回転モデル
   qRot(0, R, 0, S.qx, S.qy, S.qz, S.qw, S._tA);
   const pinDist = safeSqrt(
     (S.hx - (S.px + S._tA[0])) ** 2
@@ -518,8 +535,10 @@ export function stepSub(S, h = FIXED_DT) {
   if (yawWeight > 0) {
     const yaw = Math.atan2(-S._tA[2], S._tA[0]);
     const dwTwist = S.nTwist > 0 ? randn(S.rng) * SIGMA_TWIST * S.nTwist * sqrtH : 0;
-    const moveTorque = -accX * 0.004 + accZ * 0.004;
-    S.wy += (-16.0 * yaw - 2.6 * S.wy + moveTorque) * yawWeight * h + dwTwist * yawWeight;
+    const moveTorque = -accX * YAW_MOVE_TORQUE + accZ * YAW_MOVE_TORQUE;
+    const swingCouple = ((S.vx - S.hvx) * S._tA[2] + (S.vz - S.hvz) * S._tA[0]) * YAW_SWING_COUPLE;
+    S.wy += (-YAW_SPRING_K * yaw - YAW_DAMP_C * S.wy + moveTorque + swingCouple) * yawWeight * h
+      + dwTwist * yawWeight;
   }
 
   S.px += S.vx * h;
@@ -758,7 +777,6 @@ export function stepSub(S, h = FIXED_DT) {
 }
 
 // 固定480Hzアキュムレータで simDt 秒進める（FPS・スロー倍率非依存）
-const ACCUM_EPS = 1e-12;
 export function advanceSimulation(S, simDt) {
   if (!Number.isFinite(simDt) || simDt <= 0) return 0;
   S.accum = Math.min(S.accum + simDt, FIXED_DT * MAX_STEPS_PER_FRAME);

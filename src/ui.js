@@ -1,4 +1,4 @@
-// DOM参照・HUD更新・操作イベント配線（キーボード/タッチ競合ガード込み）
+// DOM参照・HUD更新・操作イベント配線 v4.5（キーボード/タッチ競合ガード込み）
 
 import { PHASE_JP, safeAcos, qRot } from './constants.js';
 import {
@@ -8,7 +8,8 @@ import {
   stopMoveX,
   startMoveZ,
   stopMoveZ,
-  getRingHookClearance
+  getRingHookClearance,
+  getEstimatedTopFloatCm
 } from './physics.js';
 
 const _hudVec = [0, 0, 0];
@@ -48,6 +49,7 @@ export function getDomRefs() {
     slHomeZ: document.getElementById('slHomeZ'), valHomeZ: document.getElementById('valHomeZ'),
     slHomeGap: document.getElementById('slHomeGap'), valHomeGap: document.getElementById('valHomeGap'),
     slTargetAngle: document.getElementById('slTargetAngle'), valTargetAngle: document.getElementById('valTargetAngle'),
+    slPauseSec: document.getElementById('slPauseSec'), valPauseSec: document.getElementById('valPauseSec'),
     slDownSpd: document.getElementById('slDownSpd'), valDownSpd: document.getElementById('valDownSpd'),
     slDelay: document.getElementById('slDelay'), valDelay: document.getElementById('valDelay'),
     slFric: document.getElementById('slFric'), valFric: document.getElementById('valFric'),
@@ -63,6 +65,11 @@ function isEditableTarget(target) {
   if (!target || typeof target !== 'object') return false;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!target.isContentEditable;
+}
+
+function formatTargetAngleLabel(deg) {
+  const estFloat = getEstimatedTopFloatCm(deg);
+  return `${deg}° (約${estFloat.toFixed(1)}cm)`;
 }
 
 export function updateHUD(el, S, fpsVal) {
@@ -132,6 +139,9 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     if (S.phase === 'MOVE_X') stopMoveX(S);
     if (S.phase === 'MOVE_Z') stopMoveZ(S);
   }
+
+  if (el.valTargetAngle) el.valTargetAngle.textContent = formatTargetAngleLabel(S.targetAngleDeg);
+  if (el.valPauseSec) el.valPauseSec.textContent = `${S.pauseSec.toFixed(2)} s`;
 
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => renderApp.resize()).observe(el.stageWrap);
@@ -341,8 +351,14 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   });
   el.slTargetAngle.addEventListener('input', () => {
     S.targetAngleDeg = parseFloat(el.slTargetAngle.value);
-    el.valTargetAngle.textContent = `${S.targetAngleDeg}°`;
+    el.valTargetAngle.textContent = formatTargetAngleLabel(S.targetAngleDeg);
   });
+  if (el.slPauseSec) {
+    el.slPauseSec.addEventListener('input', () => {
+      S.pauseSec = parseFloat(el.slPauseSec.value);
+      if (el.valPauseSec) el.valPauseSec.textContent = `${S.pauseSec.toFixed(2)} s`;
+    });
+  }
   el.slDownSpd.addEventListener('input', () => {
     S.vDown = parseFloat(el.slDownSpd.value);
     el.valDownSpd.textContent = `${S.vDown.toFixed(1)} cm/s`;
