@@ -1,10 +1,10 @@
-// 共有物理定数・HOOK_PTS（視覚と衝突の単一ソース）・数値/幾何ユーティリティ
+// 共有物理定数・HOOK_PTS（視覚と衝突の単一ソース）・数値/幾何ユーティリティ (v4.6)
 
 export const G = 980.0;                 // cm/s^2
 export const R = 5.0;                   // Oリング平均半径 (D = 10 cm)
-export const rRing = 0.42;              // リング線半径
-export const rHook = 0.22;              // 真鍮フック線半径
-export const L_CHAIN = 20.0;            // ボールチェーン長 (有効長~25cm -> T ≈ 1.00s)
+export const rRing = 0.25;              // リング線半径 (線径 5.0 mm：実機標準金属リング)
+export const rHook = 0.22;              // 真鍮フック線半径 (線径 4.4 mm)
+export const L_CHAIN = 20.0;            // ボールチェーン長 (有効長~25cm -> T ≈ 1.03s)
 export const CHAIN_BEAD_COUNT = 22;     // ボールチェーン可視化粒数
 
 export const N_RING_FLOOR = 32;         // 床衝突サンプル数

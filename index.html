@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>フック設定（リングフック）3D剛体物理シミュレーター v4.5</title>
+  <title>フック設定（リングフック）3D剛体物理シミュレーター v4.6</title>
 </head>
 <body>
 
@@ -20,9 +20,9 @@
   <!-- 上部スリムヘッダー -->
   <header id="topHeader">
     <div class="hdr-title">
-      <span class="ver-badge">v4.5</span>
+      <span class="ver-badge">v4.6</span>
       <span>フック設定 3D物理シミュレーター</span>
-      <span class="long-title" style="color:#64748b;font-weight:600;">（自然振り子・鎖回転・下端1秒停止）</span>
+      <span class="long-title" style="color:#64748b;font-weight:600;">（5mmリング・浮き幅3段プリセット）</span>
     </div>
     <div class="hdr-tools">
       <button class="chip-btn" id="btnCol">コライダー表示</button>
@@ -44,7 +44,7 @@
       <div class="hud-row">
         <span>ΔX:<span class="mono" id="hudDx">-22.0</span>cm</span>
         <span>ΔZ:<span class="mono" id="hudDz">+20.0</span>cm</span>
-        <span>隙間:<span class="mono" id="hudGap">14.6</span>cm</span>
+        <span>隙間:<span class="mono" id="hudGap">14.7</span>cm</span>
       </div>
     </div>
 
@@ -66,7 +66,7 @@
     <div id="resultBadge"></div>
 
     <!-- 左下コンパクト診断ピル -->
-    <div id="diagPill">構成OK | ΔX:-22.0 ΔZ:+20.0 高:14.6 | 傾きα:90° 回転ψ:0° | リフト:0.0cm | 接触:0 | FPS:60</div>
+    <div id="diagPill">構成OK | ΔX:-22.0 ΔZ:+20.0 高:14.7 | 傾きα:90° 回転ψ:0° | リフト:0.0cm | 接触:0 | FPS:60</div>
   </div>
 
   <!-- 3Dステージ直下の常時表示カメラ＆ズームバー -->
@@ -105,7 +105,7 @@
   <!-- 折りたたみ設定ドロワー -->
   <aside id="drawer">
     <div class="drawer-head">
-      <span>台・距離・ブレ設定 (v4.5)</span>
+      <span>台・距離・ブレ設定 (v4.6)</span>
       <button class="chip-btn" id="btnCloseDrawer">閉じる</button>
     </div>
     <div class="drawer-body">
@@ -130,6 +130,12 @@
       </div>
 
       <div class="sec-title">台・下降・フック設定</div>
+      <div class="sl-lbl"><span>上部浮き幅プリセット（下降の深さ）</span></div>
+      <div class="preset-row">
+        <button class="d-btn active" data-float="6">約1.5cm<br><small>現在 (6°)</small></button>
+        <button class="d-btn" data-float="10">約2.2cm<br><small>中間 (10°)</small></button>
+        <button class="d-btn" data-float="15">約3.0cm<br><small>浅め (15°)</small></button>
+      </div>
       <div class="sl-row">
         <div class="sl-lbl"><span>下降目標角 α（上部浮き目安）</span><span class="sl-val" id="valTargetAngle">6° (約1.5cm)</span></div>
         <input id="slTargetAngle" type="range" min="0" max="75" step="1" value="6" />
@@ -179,7 +185,8 @@
       </div>
 
       <div class="note-box">
-        <b>3D物理仕様と近似の限界 (v4.5)：</b><br>
+        <b>3D物理仕様と近似の限界 (v4.6)：</b><br>
+        ・<b>実機寸法：</b>Oリング直径 10 cm・<b>線径 5.0 mm</b>（半径 2.5 mm）、真鍮フック線径 4.4 mm・高さ 2.8 cm。<br>
         ・<b>厳密計算：</b>固定480Hz・4反復の6-DOF XPBD剛体物理。片側チェーン拘束、低空気抵抗の自然振り子、32点リング対プレート床（回転速度込みクーロン摩擦）、24分割リングカプセル対7分割 <code>HOOK_PTS</code> フックカプセルの3D線分最短距離衝突、実プレート質量リフト（<code>plateLift &ge; 4.5cm</code>で獲得）を計算。<br>
         ・<b>近似部分：</b>22粒ボールチェーンは1コマずつの剛体衝突ではなく片側拘束＋たるみ表現、鎖による回転は低剛性ねじりバネ＋加減速/斜め揺れカップリング＋確率外乱による近似です。
       </div>

@@ -1,4 +1,4 @@
-// 6-DOF XPBD剛体物理コア v4.5（DOM / Three.js 完全非依存・Web Worker対応設計）
+// 6-DOF XPBD剛体物理コア v4.6（DOM / Three.js 完全非依存・Web Worker対応設計）
 
 import {
   G,
@@ -66,11 +66,11 @@ export function createSimState(options = {}) {
     // 乱数源（テスト・Monte Carlo用に差し替え可能）
     rng,
 
-    // 台・距離設定（実機標準デフォルト v4.5）
+    // 台・距離設定（実機標準デフォルト v4.6）
     homeX: -22.0,
     homeZ: 20.0,
-    homeY: 48.0,        // リング下端中心=18cm、フック外径との実隙間約14.6cm
-    targetAngleDeg: 6,  // リング上部が面から約1.4〜1.6cm少し浮く深さ
+    homeY: 48.0,        // リング下端中心=18cm、フック外径との実隙間約14.7cm
+    targetAngleDeg: 6,  // リング上部が面から約1.5cm少し浮く深さ（6°≒1.5cm / 10°≒2.2cm / 15°≒3.0cm）
     pauseSec: 1.0,      // 下降しきった後の下端停止時間 (s)
     vDown: 8.5,
     tDelay: 0.15,
@@ -401,7 +401,7 @@ export function resetPhysics(S, hard = false) {
 export function stepDemo(S, dt) {
   if (!S.demo) return;
   const d = S.demo;
-  // v4.5 フル物理検算済み: good(3.2, wait 0.90s) は許容窓中央で安定リフト、bad(0.0, wait 0.20s) は非獲得
+  // v4.6 フル物理検算済み(5mmリング): good(3.2, wait 0.90s) は許容窓中央で安定リフト、bad(0.0, wait 0.20s) は非獲得
   const targetX = d.type === 'good' ? 3.2 : 0.0;
   const waitDur = d.type === 'good' ? 0.90 : 0.20;
   if (d.step === 'X') {

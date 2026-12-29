@@ -12,7 +12,8 @@ import {
   stepSub,
   stepDemo,
   advanceSimulation,
-  getHeadLowY
+  getHeadLowY,
+  getEstimatedTopFloatCm
 } from '../src/physics.js';
 
 function cloneIdealState(seed = 42) {
@@ -88,7 +89,7 @@ test('3. クーロン摩擦：高摩擦(0.6)は低摩擦(0.1)より明確に速�
     S.hz = 0;
     S.hy = 12.0;
     S.px = -6.0;
-    S.py = 0.42;
+    S.py = rRing;
     S.pz = 6.0; // フック(0,0)から離して純粋な床摩擦のみ検証
     S.qx = Math.SQRT1_2;
     S.qy = 0;
@@ -205,11 +206,15 @@ test('7. リフト獲得判定：非接触上昇では獲得にならず、plate
   assert.equal(S2.win, true);
 });
 
-test('8. v4.5挙動検算：既定の深さ(上部少し浮き)・1秒停止・鎖回転・良い例/悪い例デモが仕様通りに動作する', () => {
+test('8. v4.6挙動検算：5mmリング・浮き幅3段プリセット(1.5/2.2/3.0cm)・1秒停止・鎖回転・デモ勝敗', () => {
+  assert.equal(rRing, 0.25, 'ring wire diameter should be 5.0mm (rRing = 0.25cm)');
+  assert.ok(Math.abs(getEstimatedTopFloatCm(6) - 1.5) < 0.1);
+  assert.ok(Math.abs(getEstimatedTopFloatCm(10) - 2.2) < 0.1);
+  assert.ok(Math.abs(getEstimatedTopFloatCm(15) - 3.0) < 0.1);
+
   const S = cloneIdealState(200);
   assert.equal(S.targetAngleDeg, 6);
   assert.equal(S.pauseSec, 1.0);
-  // 0°設定まで下げられること
   S.targetAngleDeg = 0;
   assert.ok(Math.abs(getHeadLowY(S) - (L_CHAIN + rRing)) < 1e-6);
 
@@ -223,7 +228,7 @@ test('8. v4.5挙動検算：既定の深さ(上部少し浮き)・1秒停止・�
   for (let i = 0; i < 20; i++) stepSub(S_pause, FIXED_DT);
   assert.equal(S_pause.phase, 'UP', 'should transition to UP after 1.0s');
 
-  // 良い例デモ：移動中の鎖による自然な回転＋物理リフト獲得
+  // 良い例デモ：5mmリングですり抜けず物理リフト獲得＋鎖回転
   const S_good = cloneIdealState(202);
   S_good.demo = { type: 'good', step: 'X', timer: 0 };
   let maxYawDeg = 0;

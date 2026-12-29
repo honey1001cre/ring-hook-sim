@@ -1,4 +1,4 @@
-// Three.js r128 シーン構築・Scissor PiP・カスタムオービットカメラ
+// Three.js r128 シーン構築・Scissor PiP・カスタムオービットカメラ (v4.6)
 
 import * as THREE from 'three';
 import {
@@ -214,7 +214,7 @@ export function createRenderApp(canvas, stageWrap, S) {
   headGroup.add(eye);
 
   // 22粒ボールチェーン
-  const beadGeo = new THREE.SphereGeometry(0.24, 8, 8);
+  const beadGeo = new THREE.SphereGeometry(0.22, 8, 8);
   const beadMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.88, roughness: 0.22 });
   const chainBeads = [];
   for (let i = 0; i < CHAIN_BEAD_COUNT; i++) {
@@ -223,7 +223,7 @@ export function createRenderApp(canvas, stageWrap, S) {
     chainBeads.push(b);
   }
 
-  // 銀色Oリング＋回転マーカー（青：上下 / オレンジ：左右）
+  // 銀色Oリング（線径 5.0mm）＋スリム回転マーカー（青：上下 / オレンジ：左右）
   const ringGroup = new THREE.Group();
   scene.add(ringGroup);
   ringGroup.add(new THREE.Mesh(
@@ -232,17 +232,17 @@ export function createRenderApp(canvas, stageWrap, S) {
   ));
   const bandOrange = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.3 });
   const bandBlue = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3 });
-  const mkR = new THREE.Mesh(new THREE.SphereGeometry(rRing * 1.22, 10, 10), bandOrange);
+  const mkR = new THREE.Mesh(new THREE.SphereGeometry(rRing * 1.28, 10, 10), bandOrange);
   mkR.position.set(R, 0, 0);
   ringGroup.add(mkR);
-  const mkL = new THREE.Mesh(new THREE.SphereGeometry(rRing * 1.22, 10, 10), bandOrange);
+  const mkL = new THREE.Mesh(new THREE.SphereGeometry(rRing * 1.28, 10, 10), bandOrange);
   mkL.position.set(-R, 0, 0);
   ringGroup.add(mkL);
-  const mkTop = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.95, 12), bandBlue);
+  const mkTop = new THREE.Mesh(new THREE.CylinderGeometry(rRing * 1.32, rRing * 1.32, 0.68, 12), bandBlue);
   mkTop.rotation.z = Math.PI / 2;
   mkTop.position.set(0, R, 0);
   ringGroup.add(mkTop);
-  const mkBot = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.95, 12), bandBlue);
+  const mkBot = new THREE.Mesh(new THREE.CylinderGeometry(rRing * 1.24, rRing * 1.24, 0.68, 12), bandBlue);
   mkBot.rotation.z = Math.PI / 2;
   mkBot.position.set(0, -R, 0);
   ringGroup.add(mkBot);
@@ -260,7 +260,7 @@ export function createRenderApp(canvas, stageWrap, S) {
   }
 
   // 接触点マーカー（フック接触＝赤 / 床接触＝オレンジ）
-  const cGeo = new THREE.SphereGeometry(0.38, 8, 8);
+  const cGeo = new THREE.SphereGeometry(0.32, 8, 8);
   const cFloorMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
   const cHookMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
   const contactMeshes = [];

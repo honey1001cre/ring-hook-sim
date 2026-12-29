@@ -1,4 +1,4 @@
-// DOM参照・HUD更新・操作イベント配線 v4.5（キーボード/タッチ競合ガード込み）
+// DOM参照・HUD更新・操作イベント配線 v4.6（キーボード/タッチ競合ガード込み）
 
 import { PHASE_JP, safeAcos, qRot } from './constants.js';
 import {
@@ -134,6 +134,13 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     document.querySelectorAll(selector).forEach(b => b.classList.remove('active'));
   }
 
+  function syncFloatPresetButtons(deg) {
+    const rounded = Math.round(deg);
+    document.querySelectorAll('.d-btn[data-float]').forEach(b => {
+      b.classList.toggle('active', parseInt(b.dataset.float, 10) === rounded);
+    });
+  }
+
   function releaseAllHolds() {
     if (S.demo) return;
     if (S.phase === 'MOVE_X') stopMoveX(S);
@@ -142,6 +149,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
   if (el.valTargetAngle) el.valTargetAngle.textContent = formatTargetAngleLabel(S.targetAngleDeg);
   if (el.valPauseSec) el.valPauseSec.textContent = `${S.pauseSec.toFixed(2)} s`;
+  syncFloatPresetButtons(S.targetAngleDeg);
 
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => renderApp.resize()).observe(el.stageWrap);
@@ -349,9 +357,23 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     el.valHomeGap.textContent = `${g} cm`;
     if (S.phase === 'IDLE') resetPhysics(S, true);
   });
+
+  // 上部浮き幅プリセット（約1.5cm=6° / 約2.2cm=10° / 約3.0cm=15°）
+  document.querySelectorAll('.d-btn[data-float]').forEach(b => {
+    b.addEventListener('click', () => {
+      const deg = parseFloat(b.dataset.float);
+      if (!Number.isFinite(deg)) return;
+      S.targetAngleDeg = deg;
+      if (el.slTargetAngle) el.slTargetAngle.value = deg;
+      if (el.valTargetAngle) el.valTargetAngle.textContent = formatTargetAngleLabel(deg);
+      syncFloatPresetButtons(deg);
+    });
+  });
+
   el.slTargetAngle.addEventListener('input', () => {
     S.targetAngleDeg = parseFloat(el.slTargetAngle.value);
     el.valTargetAngle.textContent = formatTargetAngleLabel(S.targetAngleDeg);
+    syncFloatPresetButtons(S.targetAngleDeg);
   });
   if (el.slPauseSec) {
     el.slPauseSec.addEventListener('input', () => {
