@@ -1,7 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FIXED_DT, R, rRing, L_CHAIN, createRng, qRot } from '../src/constants.js';
+import {
+  FIXED_DT,
+  R,
+  rRing,
+  L_CHAIN,
+  BOUND_X_MAX,
+  BOUND_Z_MIN,
+  MAX_RING_VEL,
+  MAX_RING_OMEGA,
+  N_RING_FLOOR,
+  floorCos,
+  floorSin,
+  createRng,
+  randn,
+  qRot
+} from '../src/constants.js';
 import {
   createSimState,
   resetPhysics,
@@ -254,4 +269,163 @@ test('8. v4.6挙動検算：5mmリング・浮き幅3段プリセット(1.5/2.2/
   }
   assert.equal(S_bad.phase, 'RESULT');
   assert.equal(S_bad.win, false, `bad demo should not win, maxLift=${S_bad.maxLift}`);
+});
+
+test('9. 回帰：プレート外下降で地下落下せず、浮上プレート下面から上へワープ射出されない', () => {
+  // (a) 初期位置（プレート外: x=-22, z=20）で床の上から下降→横移動しても筐体底面 y=0 を突き抜けない
+  const S = cloneIdealState(301);
+  S.hx = -22.0;
+  S.hz = 20.0;
+  S.hy = 32.0; // リング下端 y = +1.75cm（初期めり込みなし）
+  S.px = -22.0;
+  S.py = 32.0 - L_CHAIN - R;
+  S.pz = 20.0;
+  S.phase = 'DOWN';
+
+  const v = [0, 0, 0];
+  let minBottomY = Infinity;
+  let maxSpeed = 0;
+
+  for (let i = 0; i < 480 * 2; i++) {
+    stepSub(S, FIXED_DT);
+    for (let k = 0; k < N_RING_FLOOR; k++) {
+      qRot(floorCos[k], floorSin[k], 0, S.qx, S.qy, S.qz, S.qw, v);
+      const bottomY = S.py + v[1] - rRing;
+      if (bottomY < minBottomY) minBottomY = bottomY;
+    }
+    const spd = Math.hypot(S.vx, S.vy, S.vz);
+    if (spd > maxSpeed) maxSpeed = spd;
+  }
+
+  // プレート領域内へ向かって横滑走させても射出しない
+  S.vx = 25.0;
+  S.vz = -20.0;
+  for (let i = 0; i < 240; i++) {
+    stepSub(S, FIXED_DT);
+    const spd = Math.hypot(S.vx, S.vy, S.vz);
+    if (spd > maxSpeed) maxSpeed = spd;
+  }
+
+  assert.ok(minBottomY >= -0.4, `ring fell below floor outside plate: minBottomY=${minBottomY.toFixed(3)}`);
+  assert.ok(maxSpeed < 120.0, `unexpected ejection speed near plate edge: maxSpeed=${maxSpeed.toFixed(1)}`);
+
+  // (b) 浮上プレート下面への接触時に上向きワープ射出されない
+  const S2 = cloneIdealState(302);
+  S2.hx = 0.0;
+  S2.hy = 15.0; // たるみ状態
+  S2.hz = 6.0;
+  S2.px = 0.0;
+  S2.py = 2.0;  // plateLift=3.0, PLATE_H=0.9 -> 下面=2.1 に0.15cmめり込み
+  S2.pz = 6.0;
+  S2.qx = Math.SQRT1_2;
+  S2.qy = 0;
+  S2.qz = 0;
+  S2.qw = Math.SQRT1_2;
+  S2.plateLift = 3.0;
+  S2.plateVel = 0;
+
+  stepSub(S2, FIXED_DT);
+  assert.ok(S2.vy <= 1.0, `ring should be pushed downward from plate bottom, got vy=${S2.vy.toFixed(2)}`);
+  assert.ok(S2.py < S2.plateLift, `ring warped above lifted plate: py=${S2.py}, lift=${S2.plateLift}`);
+});
+
+test('10. 回帰：フック湾曲部の多点同時接触で暴発せず、懐掛け上昇で物理リフト獲得できる', () => {
+  // (a) フック頂上（[4]-[5]-[6]の複数線分）への同時めり込みで速度爆発・貫通しない
+  const S = cloneIdealState(303);
+  S.hx = 0.0;
+  S.hy = 32.0; // たるみ状態
+  S.hz = 0.0;
+  S.px = 0.0;
+  S.py = 2.80 + R + 0.39; // minSep=0.47 に対し 0.08cm の同時めり込み
+  S.pz = 0.0;
+  S.qx = 0;
+  S.qy = Math.SQRT1_2;
+  S.qz = 0;
+  S.qw = Math.SQRT1_2;
+
+  let peakSpeed = 0;
+  let peakOmega = 0;
+  for (let i = 0; i < 60; i++) {
+    stepSub(S, FIXED_DT);
+    peakSpeed = Math.max(peakSpeed, Math.hypot(S.vx, S.vy, S.vz));
+    peakOmega = Math.max(peakOmega, Math.hypot(S.wx, S.wy, S.wz));
+  }
+  assert.ok(Number.isFinite(S.px) && Number.isFinite(S.py) && Number.isFinite(S.pz));
+  assert.ok(peakSpeed <= Math.min(80.0, MAX_RING_VEL), `excessive bounce on multi-segment contact: ${peakSpeed.toFixed(1)} cm/s`);
+  assert.ok(peakOmega <= MAX_RING_OMEGA, `omega exceeded limit: ${peakOmega.toFixed(2)} rad/s`);
+  assert.ok(S.py - R > 2.0, `ring tunneled through hook top: bottomY=${(S.py - R).toFixed(2)}`);
+
+  // (b) 懐の内側に掛けた状態から物理演算だけで上昇させ、5mmリングがすり抜けず獲得できる
+  const S2 = cloneIdealState(304);
+  S2.hx = 0.25;
+  S2.hy = 32.05;
+  S2.hz = 0.0;
+  S2.px = 0.25;
+  S2.py = 7.05; // 下端 y=2.05（フックアーチ下）
+  S2.pz = 0.0;
+  S2.qx = 0;
+  S2.qy = Math.SQRT1_2;
+  S2.qz = 0;
+  S2.qw = Math.SQRT1_2;
+  S2.phase = 'UP';
+
+  for (let i = 0; i < 480 * 4 && S2.phase !== 'RESULT'; i++) {
+    stepSub(S2, FIXED_DT);
+  }
+  assert.equal(S2.phase, 'RESULT');
+  assert.equal(S2.everHookHit, true);
+  assert.ok(S2.maxLift >= 4.5, `expected physical hook lift >= 4.5cm, got ${S2.maxLift.toFixed(2)}cm`);
+  assert.equal(S2.win, true);
+});
+
+test('11. 回帰：稼働端（BOUND_X_MAX / BOUND_Z_MIN）到達後も押し続けたときヘッド速度が残留しない', () => {
+  const S = cloneIdealState(305);
+  S.hx = BOUND_X_MAX - 0.1;
+  S.px = S.hx;
+  startMoveX(S);
+  for (let i = 0; i < 240; i++) stepSub(S, FIXED_DT);
+  assert.equal(S.hx, BOUND_X_MAX);
+  assert.equal(S.hvx, 0, `hvx must be 0 at X boundary, got ${S.hvx}`);
+
+  stopMoveX(S);
+  S.hz = BOUND_Z_MIN + 0.1;
+  S.pz = S.hz;
+  startMoveZ(S);
+  for (let i = 0; i < 240; i++) stepSub(S, FIXED_DT);
+  assert.equal(S.hz, BOUND_Z_MIN);
+  assert.equal(S.hvz, 0, `hvz must be 0 at Z boundary, got ${S.hvz}`);
+});
+
+test('12. 回帰：randn は極端なモックRNG（0 / 1 / 範囲外）でもハングせず有限値を返す', () => {
+  const v0 = randn(() => 0);
+  const v1 = randn(() => 1);
+  const vNeg = randn(() => -5);
+  const vOver = randn(() => 99);
+
+  for (const [label, val] of [['0', v0], ['1', v1], ['-5', vNeg], ['99', vOver]]) {
+    assert.ok(Number.isFinite(val), `randn(${label}) returned non-finite: ${val}`);
+  }
+});
+
+test('13. 回帰：デモ再生途中の resetPhysics で S.demo が解除され手動操作へ復帰できる', () => {
+  const S = cloneIdealState(306);
+  S.demo = { type: 'good', step: 'X', timer: 0 };
+
+  // デモ途中まで進める
+  for (let i = 0; i < 120; i++) {
+    stepDemo(S, FIXED_DT);
+    stepSub(S, FIXED_DT);
+  }
+  assert.ok(S.demo !== null, 'demo should still be running before reset');
+
+  // 距離プリセット変更相当のハードリセット
+  resetPhysics(S, true);
+  assert.equal(S.demo, null, 'resetPhysics must clear S.demo');
+  assert.equal(S.phase, 'IDLE');
+
+  // 手動操作へ復帰でき、stepDemoを呼んでも状態が乗っ取られない
+  startMoveX(S);
+  stepDemo(S, FIXED_DT);
+  assert.equal(S.phase, 'MOVE_X');
+  assert.equal(S.holdX, true);
 });

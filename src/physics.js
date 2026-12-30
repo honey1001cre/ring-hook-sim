@@ -1,4 +1,4 @@
-// 6-DOF XPBD剛体物理コア v4.6（DOM / Three.js 完全非依存・Web Worker対応設計）
+// 6-DOF XPBD剛体物理コア v4.6.1（DOM / Three.js 完全非依存・Web Worker対応設計）
 
 import {
   G,
@@ -17,6 +17,7 @@ import {
   INV_IY,
   INV_IZ,
   PLATE_W,
+  PLATE_H,
   PLATE_D,
   VX_HEAD,
   VZ_HEAD,
@@ -31,6 +32,10 @@ import {
   HOOK_CONTACT_CAP,
   FLOOR_CONTACT_CAP,
   HOOK_TOP_Y,
+  MAX_POS_ROT_STEP,
+  MAX_RING_VEL,
+  MAX_RING_OMEGA,
+  MAX_FRIC_CONTACTS,
   clamp,
   safeSqrt,
   randn,
@@ -147,6 +152,19 @@ export function createSimState(options = {}) {
     _segWorldY: new Float64Array(N_RING_SEG),
     _segWorldZ: new Float64Array(N_RING_SEG),
 
+    // 速度レベル摩擦用の接触累積バッファ（同一接触点のλNを4反復で合算）
+    _fcKey: new Int32Array(MAX_FRIC_CONTACTS),
+    _fcRx: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcRy: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcRz: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcNx: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcNy: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcNz: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcLam: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcMu: new Float64Array(MAX_FRIC_CONTACTS),
+    _fcCanPlate: new Uint8Array(MAX_FRIC_CONTACTS),
+    _fcCount: 0,
+
     // 接触点プール（フック優先枠＋床枠）
     contactPoolX: new Float64Array(CONTACT_POOL_CAP),
     contactPoolY: new Float64Array(CONTACT_POOL_CAP),
@@ -199,6 +217,47 @@ function normalizeQuat(S) {
   }
 }
 
+function updateRingSegWorld(S) {
+  for (let i = 0; i < N_RING_SEG; i++) {
+    qRot(segCos[i], segSin[i], 0, S.qx, S.qy, S.qz, S.qw, S._tA);
+    S._segWorldX[i] = S.px + S._tA[0];
+    S._segWorldY[i] = S.py + S._tA[1];
+    S._segWorldZ[i] = S.pz + S._tA[2];
+  }
+}
+
+function recordFricContact(S, key, rx, ry, rz, nx, ny, nz, lam, mu, canPlate) {
+  if (lam <= 0 || mu <= 0 || !Number.isFinite(lam)) return;
+  const count = S._fcCount;
+  for (let k = 0; k < count; k++) {
+    if (S._fcKey[k] === key) {
+      S._fcLam[k] += lam;
+      S._fcRx[k] = rx;
+      S._fcRy[k] = ry;
+      S._fcRz[k] = rz;
+      S._fcNx[k] = nx;
+      S._fcNy[k] = ny;
+      S._fcNz[k] = nz;
+      S._fcMu[k] = mu;
+      S._fcCanPlate[k] = canPlate;
+      return;
+    }
+  }
+  if (count < MAX_FRIC_CONTACTS) {
+    S._fcKey[count] = key;
+    S._fcRx[count] = rx;
+    S._fcRy[count] = ry;
+    S._fcRz[count] = rz;
+    S._fcNx[count] = nx;
+    S._fcNy[count] = ny;
+    S._fcNz[count] = nz;
+    S._fcLam[count] = lam;
+    S._fcMu[count] = mu;
+    S._fcCanPlate[count] = canPlate;
+    S._fcCount = count + 1;
+  }
+}
+
 function computeGenInvMass(S, rx, ry, rz, nx, ny, nz) {
   const tqx = ry * nz - rz * ny;
   const tqy = rz * nx - rx * nz;
@@ -211,7 +270,7 @@ function computeGenInvMass(S, rx, ry, rz, nx, ny, nz) {
 }
 
 function applyPosImpulse(S, rx, ry, rz, nx, ny, nz, lambda) {
-  if (!Number.isFinite(lambda) || Math.abs(lambda) < 1e-10) return;
+  if (!Number.isFinite(lambda) || Math.abs(lambda) < 1e-10) return false;
   S.px += nx * lambda * INV_M_RING;
   S.py += ny * lambda * INV_M_RING;
   S.pz += nz * lambda * INV_M_RING;
@@ -226,8 +285,8 @@ function applyPosImpulse(S, rx, ry, rz, nx, ny, nz, lambda) {
   let dky = S._tC[1];
   let dkz = S._tC[2];
   const mag = safeSqrt(dkx * dkx + dky * dky + dkz * dkz);
-  if (mag > 0.14) {
-    const s = 0.14 / mag;
+  if (mag > MAX_POS_ROT_STEP) {
+    const s = MAX_POS_ROT_STEP / mag;
     dkx *= s;
     dky *= s;
     dkz *= s;
@@ -241,38 +300,21 @@ function applyPosImpulse(S, rx, ry, rz, nx, ny, nz, lambda) {
   S.qz = qz + (hz * qw + hx * qy - hy * qx);
   S.qw = qw + (-hx * qx - hy * qy - hz * qz);
   normalizeQuat(S);
+  return true;
 }
 
-function applyFriction(S, rx, ry, rz, nx, ny, nz, mu, lamN, h, canMovePlate) {
+// XPBD 速度レベル摩擦パス（累積法線インパルス λN / h を上限とした厳密クーロン摩擦）
+function applyVelFriction(S, rx, ry, rz, nx, ny, nz, mu, lamN, h, canPlate) {
   if (lamN <= 0 || mu <= 0 || h <= 0) return;
 
-  // 重心変位速度 + サブステップ内回転角速度 (ω × r) - プレート垂直速度
-  const vcmX = (S.px - S.ppx) / h;
-  const vcmY = (S.py - S.ppy) / h;
-  const vcmZ = (S.pz - S.ppz) / h;
+  const vRotX = S.wy * rz - S.wz * ry;
+  const vRotY = S.wz * rx - S.wx * rz;
+  const vRotZ = S.wx * ry - S.wy * rx;
+  const plateVelY = canPlate ? S.plateVel : 0;
 
-  const pqx = -S.pqx, pqy = -S.pqy, pqz = -S.pqz, pqw = S.pqw;
-  let dqx = S.qw * pqx + S.qx * pqw + S.qy * pqz - S.qz * pqy;
-  let dqy = S.qw * pqy - S.qx * pqz + S.qy * pqw + S.qz * pqx;
-  let dqz = S.qw * pqz + S.qx * pqy - S.qy * pqx + S.qz * pqw;
-  const dqw = S.qw * pqw - S.qx * pqx - S.qy * pqy - S.qz * pqz;
-  if (dqw < 0) {
-    dqx = -dqx;
-    dqy = -dqy;
-    dqz = -dqz;
-  }
-  const wxStep = (2 * dqx) / h;
-  const wyStep = (2 * dqy) / h;
-  const wzStep = (2 * dqz) / h;
-
-  const vRotX = wyStep * rz - wzStep * ry;
-  const vRotY = wzStep * rx - wxStep * rz;
-  const vRotZ = wxStep * ry - wyStep * rx;
-  const plateVelStep = (S.plateLift - S.platePrevLift) / h;
-
-  const vpx = vcmX + vRotX;
-  const vpy = vcmY + vRotY - plateVelStep;
-  const vpz = vcmZ + vRotZ;
+  const vpx = S.vx + vRotX;
+  const vpy = S.vy + vRotY - plateVelY;
+  const vpz = S.vz + vRotZ;
 
   const vn = vpx * nx + vpy * ny + vpz * nz;
   const vtx = vpx - vn * nx;
@@ -286,16 +328,31 @@ function applyFriction(S, rx, ry, rz, nx, ny, nz, mu, lamN, h, canMovePlate) {
   const ty = vty * invVt;
   const tz = vtz * invVt;
 
+  // プレート静止時（plateLift <= 0.001）は下向き(ty < 0)へ動けないため有効質量を無限大扱い
+  const plateCanMoveTan = canPlate && (ty > 0 || S.plateLift > 0.001);
   const wRingTan = computeGenInvMass(S, rx, ry, rz, tx, ty, tz);
-  const wPlateTan = canMovePlate ? INV_M_PLATE * (ty * ty) : 0;
+  const wPlateTan = plateCanMoveTan ? INV_M_PLATE * (ty * ty) : 0;
   const wTan = wRingTan + wPlateTan;
   if (wTan < 1e-9) return;
 
-  // 正しいクーロン上限（両方とも [質量 × 距離] の単位）
-  const lamT = Math.min((vt * h) / wTan, mu * lamN);
-  applyPosImpulse(S, rx, ry, rz, tx, ty, tz, -lamT);
-  if (canMovePlate && ty !== 0) {
-    S.plateLift = Math.max(0, S.plateLift + ty * lamT * INV_M_PLATE);
+  const jMax = mu * (lamN / h);
+  const jT = Math.min(vt / wTan, jMax);
+
+  S.vx -= tx * jT * INV_M_RING;
+  S.vy -= ty * jT * INV_M_RING;
+  S.vz -= tz * jT * INV_M_RING;
+
+  const tqx = -(ry * tz - rz * ty) * jT;
+  const tqy = -(rz * tx - rx * tz) * jT;
+  const tqz = -(rx * ty - ry * tx) * jT;
+  qRotConj(tqx, tqy, tqz, S.qx, S.qy, S.qz, S.qw, S._tB);
+  qRot(S._tB[0] * INV_IX, S._tB[1] * INV_IY, S._tB[2] * INV_IZ, S.qx, S.qy, S.qz, S.qw, S._tC);
+  S.wx += S._tC[0];
+  S.wy += S._tC[1];
+  S.wz += S._tC[2];
+
+  if (plateCanMoveTan && ty !== 0) {
+    S.plateVel += ty * jT * INV_M_PLATE;
   }
 }
 
@@ -311,7 +368,6 @@ export function stopMoveX(S) {
     S.holdX = false;
     S.phase = 'WAIT_Z';
     S.timer = 0;
-    // 入力ジッターを横停止時のブレーキ時定数ムラとして反映（操作レスポンスは維持）
     const jx = S.nJitter > 0 ? clamp(randn(S.rng) * S.nJitter * 0.5, -0.035, 0.045) : 0;
     S.stopTauX = clamp(0.08 + jx, 0.04, 0.14);
   }
@@ -329,7 +385,6 @@ export function stopMoveZ(S) {
     S.holdZ = false;
     S.phase = 'LAG';
     S.timer = 0;
-    // 入力ジッターを②離し後の実効下降ラグ揺らぎとして反映
     const jz = S.nJitter > 0 ? clamp(randn(S.rng) * S.nJitter, -0.20, 0.20) : 0;
     S.lastJitter = jz;
     S.effectiveDelay = Math.max(0, S.tDelay + jz);
@@ -339,6 +394,7 @@ export function stopMoveZ(S) {
 export function resetPhysics(S, hard = false) {
   const oldVx = S.vx;
   const oldVz = S.vz;
+  S.demo = null;
   S.phase = 'IDLE';
   S.timer = 0;
   S.holdX = false;
@@ -393,6 +449,7 @@ export function resetPhysics(S, hard = false) {
   S.win = false;
   S.resultText = '';
   S.accum = 0;
+  S._fcCount = 0;
   S.contactPoolCount = 0;
   S._floorPoolCount = 0;
   S._hookPoolCount = 0;
@@ -401,7 +458,6 @@ export function resetPhysics(S, hard = false) {
 export function stepDemo(S, dt) {
   if (!S.demo) return;
   const d = S.demo;
-  // v4.6 フル物理検算済み(5mmリング): good(3.2, wait 0.90s) は許容窓中央で安定リフト、bad(0.0, wait 0.20s) は非獲得
   const targetX = d.type === 'good' ? 3.2 : 0.0;
   const waitDur = d.type === 'good' ? 0.90 : 0.20;
   if (d.step === 'X') {
@@ -428,7 +484,13 @@ export function stepDemo(S, dt) {
 }
 
 export function stepSub(S, h = FIXED_DT) {
-  // クレーン状態機械
+  // サブステップごとに接触プールと摩擦接触バッファを初期化
+  S.contactPoolCount = 0;
+  S._floorPoolCount = 0;
+  S._hookPoolCount = 0;
+  S._fcCount = 0;
+
+  // クレーン状態機械（稼働端クランプ時は速度と擬似加速度を0に落とす）
   const prevHvx = S.hvx;
   const prevHvz = S.hvz;
   const targetHvx = (S.phase === 'MOVE_X' && S.holdX) ? VX_HEAD : 0;
@@ -438,10 +500,22 @@ export function stepSub(S, h = FIXED_DT) {
   const kAccZ = clamp(h / 0.08, 0, 1);
   S.hvx += (targetHvx - S.hvx) * kAccX;
   S.hvz += (targetHvz - S.hvz) * kAccZ;
-  const accX = (S.hvx - prevHvx) / h;
-  const accZ = (S.hvz - prevHvz) / h;
-  S.hx = clamp(S.hx + S.hvx * h, BOUND_X_MIN, BOUND_X_MAX);
-  S.hz = clamp(S.hz + S.hvz * h, BOUND_Z_MIN, BOUND_Z_MAX);
+
+  let accX = (S.hvx - prevHvx) / h;
+  let accZ = (S.hvz - prevHvz) / h;
+
+  const rawNextHx = S.hx + S.hvx * h;
+  const rawNextHz = S.hz + S.hvz * h;
+  S.hx = clamp(rawNextHx, BOUND_X_MIN, BOUND_X_MAX);
+  S.hz = clamp(rawNextHz, BOUND_Z_MIN, BOUND_Z_MAX);
+  if ((rawNextHx <= BOUND_X_MIN && S.hvx < 0) || (rawNextHx >= BOUND_X_MAX && S.hvx > 0)) {
+    S.hvx = 0;
+    accX = 0;
+  }
+  if ((rawNextHz <= BOUND_Z_MIN && S.hvz < 0) || (rawNextHz >= BOUND_Z_MAX && S.hvz > 0)) {
+    S.hvz = 0;
+    accZ = 0;
+  }
 
   const lowY = getHeadLowY(S);
   const pauseDuration = clamp(S.pauseSec, 0.1, 5.0);
@@ -562,7 +636,7 @@ export function stepSub(S, h = FIXED_DT) {
     S.plateVel = 0;
   }
 
-  // XPBD 4反復
+  // XPBD 4反復（位置法線制約のみを解き、累積λNを摩擦パスへ渡す）
   let frameContacts = 0;
   const halfW = PLATE_W * 0.5;
   const halfD = PLATE_D * 0.5;
@@ -592,36 +666,92 @@ export function stepSub(S, h = FIXED_DT) {
       }
     }
 
-    // (b) 32点リング vs プレート床＋クーロン摩擦
+    // (b) 32点リング vs プレート（厚み付きスラブ）＋ 全域筐体底面 y=0
     for (let i = 0; i < N_RING_FLOOR; i++) {
       qRot(floorCos[i], floorSin[i], 0, S.qx, S.qy, S.qz, S.qw, S._tA);
-      const wx = S.px + S._tA[0];
-      const wy = S.py + S._tA[1];
-      const wz = S.pz + S._tA[2];
-      if (Math.abs(wx) <= halfW && Math.abs(wz) <= halfD) {
-        const pen = S.plateLift - (wy - rRing);
-        if (pen > 0) {
-          const wRing = computeGenInvMass(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0);
-          const canMovePlate = S.plateLift > 0.001;
-          const wPlate = canMovePlate ? INV_M_PLATE : 0;
-          const wSum = wRing + wPlate;
-          if (wSum > 1e-9) {
-            const lam = pen / wSum;
-            applyPosImpulse(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, lam);
-            if (canMovePlate) S.plateLift = Math.max(0, S.plateLift - lam * wPlate);
-            applyFriction(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, S.plateFriction, lam, h, false);
-            if (iter === SOLVER_ITERS - 1) {
-              frameContacts++;
-              if (S._floorPoolCount < FLOOR_CONTACT_CAP && S.contactPoolCount < CONTACT_POOL_CAP) {
-                S.contactPoolX[S.contactPoolCount] = wx;
-                S.contactPoolY[S.contactPoolCount] = S.plateLift;
-                S.contactPoolZ[S.contactPoolCount] = wz;
-                S.contactPoolIsHook[S.contactPoolCount] = 0;
-                S.contactPoolCount++;
-                S._floorPoolCount++;
+      let wx = S.px + S._tA[0];
+      let wy = S.py + S._tA[1];
+      let wz = S.pz + S._tA[2];
+      const inPlate = Math.abs(wx) <= halfW && Math.abs(wz) <= halfD;
+      const plateFloating = S.plateLift > 0.001;
+      let hitThisPoint = false;
+
+      if (inPlate) {
+        if (!plateFloating) {
+          // 静止プレート上面 (= y=0)
+          const pen = S.plateLift - (wy - rRing);
+          if (pen > 0) {
+            const wRing = computeGenInvMass(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0);
+            if (wRing > 1e-9) {
+              const lam = pen / wRing;
+              applyPosImpulse(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, lam);
+              recordFricContact(S, i, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, lam, S.plateFriction, 0);
+              hitThisPoint = true;
+            }
+          }
+        } else {
+          // 浮上プレート：上面／下面スラブ判定（下面からのワープ射出を防止）
+          const plateBot = S.plateLift - PLATE_H;
+          const plateMid = S.plateLift - PLATE_H * 0.5;
+          if (wy >= plateMid) {
+            const penTop = S.plateLift - (wy - rRing);
+            if (penTop > 0) {
+              const wRing = computeGenInvMass(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0);
+              const wSum = wRing + INV_M_PLATE;
+              if (wSum > 1e-9) {
+                const lam = penTop / wSum;
+                applyPosImpulse(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, lam);
+                S.plateLift = Math.max(0, S.plateLift - lam * INV_M_PLATE);
+                recordFricContact(S, i, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, lam, S.plateFriction, 1);
+                hitThisPoint = true;
+              }
+            }
+          } else {
+            const penBot = (wy + rRing) - plateBot;
+            if (penBot > 0) {
+              const wRing = computeGenInvMass(S, S._tA[0], S._tA[1], S._tA[2], 0, -1, 0);
+              const wSum = wRing + INV_M_PLATE;
+              if (wSum > 1e-9) {
+                const lam = penBot / wSum;
+                applyPosImpulse(S, S._tA[0], S._tA[1], S._tA[2], 0, -1, 0, lam);
+                S.plateLift = Math.min(MAX_PLATE_LIFT, S.plateLift + lam * INV_M_PLATE);
+                recordFricContact(S, 100 + i, S._tA[0], S._tA[1], S._tA[2], 0, -1, 0, lam, S.plateFriction, 1);
+                hitThisPoint = true;
               }
             }
           }
+        }
+      }
+
+      // プレート外、または浮上プレートの下にある筐体底面 y=0（地下潜り込み防止）
+      if (!inPlate || plateFloating) {
+        if (hitThisPoint) {
+          qRot(floorCos[i], floorSin[i], 0, S.qx, S.qy, S.qz, S.qw, S._tA);
+          wx = S.px + S._tA[0];
+          wy = S.py + S._tA[1];
+          wz = S.pz + S._tA[2];
+        }
+        const penFloor = -(wy - rRing);
+        if (penFloor > 0) {
+          const wRing = computeGenInvMass(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0);
+          if (wRing > 1e-9) {
+            const lam = penFloor / wRing;
+            applyPosImpulse(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, lam);
+            recordFricContact(S, 200 + i, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0, lam, S.plateFriction, 0);
+            hitThisPoint = true;
+          }
+        }
+      }
+
+      if (hitThisPoint && iter === SOLVER_ITERS - 1) {
+        frameContacts++;
+        if (S._floorPoolCount < FLOOR_CONTACT_CAP && S.contactPoolCount < CONTACT_POOL_CAP) {
+          S.contactPoolX[S.contactPoolCount] = wx;
+          S.contactPoolY[S.contactPoolCount] = inPlate && !plateFloating ? S.plateLift : 0;
+          S.contactPoolZ[S.contactPoolCount] = wz;
+          S.contactPoolIsHook[S.contactPoolCount] = 0;
+          S.contactPoolCount++;
+          S._floorPoolCount++;
         }
       }
     }
@@ -631,16 +761,11 @@ export function stepSub(S, h = FIXED_DT) {
     const dHookSq = S.px * S.px + dyHook * dyHook + S.pz * S.pz;
     const rejectR = R + 5.2;
     if (dHookSq <= rejectR * rejectR) {
-      for (let i = 0; i < N_RING_SEG; i++) {
-        qRot(segCos[i], segSin[i], 0, S.qx, S.qy, S.qz, S.qw, S._tA);
-        S._segWorldX[i] = S.px + S._tA[0];
-        S._segWorldY[i] = S.py + S._tA[1];
-        S._segWorldZ[i] = S.pz + S._tA[2];
-      }
+      updateRingSegWorld(S);
       for (let i = 0; i < N_RING_SEG; i++) {
         const i2 = (i + 1) % N_RING_SEG;
-        const p1x = S._segWorldX[i], p1y = S._segWorldY[i], p1z = S._segWorldZ[i];
-        const q1x = S._segWorldX[i2], q1y = S._segWorldY[i2], q1z = S._segWorldZ[i2];
+        let p1x = S._segWorldX[i], p1y = S._segWorldY[i], p1z = S._segWorldZ[i];
+        let q1x = S._segWorldX[i2], q1y = S._segWorldY[i2], q1z = S._segWorldZ[i2];
         for (let j = 0; j < hookPts.length - 1; j++) {
           const p2x = hookPts[j][0];
           const p2y = hookPts[j][1] + S.plateLift;
@@ -671,9 +796,21 @@ export function stepSub(S, h = FIXED_DT) {
             const wSum = wRing + wPlate;
             if (wSum > 1e-9) {
               const lam = pen / wSum;
-              applyPosImpulse(S, rx, ry, rz, nx, ny, nz, lam);
-              if (canLift) S.plateLift = Math.max(0, S.plateLift + (-ny) * lam * INV_M_PLATE);
-              applyFriction(S, rx, ry, rz, nx, ny, nz, S.hookFriction, lam, h, canLift);
+              const moved = applyPosImpulse(S, rx, ry, rz, nx, ny, nz, lam);
+              if (canLift) {
+                S.plateLift = clamp(S.plateLift + (-ny) * lam * INV_M_PLATE, 0, MAX_PLATE_LIFT);
+              }
+              recordFricContact(
+                S, 1000 + i * 16 + j,
+                rx, ry, rz, nx, ny, nz, lam, S.hookFriction,
+                canLift ? 1 : 0
+              );
+              // 位置・姿勢変更直後にリング頂点キャッシュを同期（多重押し出し・腕ズレ防止）
+              if (moved) {
+                updateRingSegWorld(S);
+                p1x = S._segWorldX[i]; p1y = S._segWorldY[i]; p1z = S._segWorldZ[i];
+                q1x = S._segWorldX[i2]; q1y = S._segWorldY[i2]; q1z = S._segWorldZ[i2];
+              }
               if (iter === SOLVER_ITERS - 1) {
                 frameContacts++;
                 S.everHookHit = true;
@@ -718,6 +855,18 @@ export function stepSub(S, h = FIXED_DT) {
     S.plateLift = safePrevLift;
     S.plateVel = 0;
   }
+
+  // XPBD 速度レベル摩擦パス（全反復の累積λNに対して1回適用）
+  for (let k = 0; k < S._fcCount; k++) {
+    applyVelFriction(
+      S,
+      S._fcRx[k], S._fcRy[k], S._fcRz[k],
+      S._fcNx[k], S._fcNy[k], S._fcNz[k],
+      S._fcMu[k], S._fcLam[k], h,
+      S._fcCanPlate[k] === 1
+    );
+  }
+
   if (S.plateLift <= 0) {
     S.plateLift = 0;
     if (S.plateVel < 0) S.plateVel = 0;
@@ -736,15 +885,15 @@ export function stepSub(S, h = FIXED_DT) {
   }
 
   const vSq = S.vx * S.vx + S.vy * S.vy + S.vz * S.vz;
-  if (vSq > 180 * 180) {
-    const s = 180 / Math.sqrt(vSq);
+  if (vSq > MAX_RING_VEL * MAX_RING_VEL) {
+    const s = MAX_RING_VEL / Math.sqrt(vSq);
     S.vx *= s;
     S.vy *= s;
     S.vz *= s;
   }
   const wSq = S.wx * S.wx + S.wy * S.wy + S.wz * S.wz;
-  if (wSq > 14 * 14) {
-    const s = 14 / Math.sqrt(wSq);
+  if (wSq > MAX_RING_OMEGA * MAX_RING_OMEGA) {
+    const s = MAX_RING_OMEGA / Math.sqrt(wSq);
     S.wx *= s;
     S.wy *= s;
     S.wz *= s;
@@ -782,11 +931,6 @@ export function advanceSimulation(S, simDt) {
   S.accum = Math.min(S.accum + simDt, FIXED_DT * MAX_STEPS_PER_FRAME);
 
   let steps = 0;
-  if (S.accum + ACCUM_EPS >= FIXED_DT) {
-    S.contactPoolCount = 0;
-    S._floorPoolCount = 0;
-    S._hookPoolCount = 0;
-  }
   while (S.accum + ACCUM_EPS >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
     stepDemo(S, FIXED_DT);
     stepSub(S, FIXED_DT);

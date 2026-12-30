@@ -1,4 +1,4 @@
-// 共有物理定数・HOOK_PTS（視覚と衝突の単一ソース）・数値/幾何ユーティリティ (v4.6)
+// 共有物理定数・HOOK_PTS（視覚と衝突の単一ソース）・数値/幾何ユーティリティ (v4.6.1)
 
 export const G = 980.0;                 // cm/s^2
 export const R = 5.0;                   // Oリング平均半径 (D = 10 cm)
@@ -40,6 +40,12 @@ export const MAX_PLATE_LIFT = 18.0;
 export const CONTACT_POOL_CAP = 20;
 export const HOOK_CONTACT_CAP = 10;
 export const FLOOR_CONTACT_CAP = 10;
+
+// --- ここから追加（v4.6.1 安全上限・摩擦接触バッファ） ---
+export const MAX_POS_ROT_STEP = 0.045;  // 1回あたりの最大回転補正 (rad：縁移動 0.225cm < minSep/2)
+export const MAX_RING_VEL = 135.0;      // 最大並進速度 (cm/s)
+export const MAX_RING_OMEGA = 10.0;     // 最大角速度 (rad/s：最大縁移動 0.385cm < minSep 0.47cm)
+export const MAX_FRIC_CONTACTS = 64;    // 速度摩擦パス用の接触蓄積上限
 
 // ベース「？」フック座標（左 -X が開口部、右 +X が閉じた背中側、高さ ~2.8 cm）
 export const HOOK_PTS_BASE = Object.freeze([
@@ -90,12 +96,12 @@ export function createRng(seed = 123456789) {
   };
 }
 
+// --- 変更箇所（whileループを廃止し、定数0を返すモックRNGでもハングしない） ---
 export function randn(rng = Math.random) {
-  let u = 0;
-  let v = 0;
-  while (u <= 1e-12) u = rng();
-  while (v <= 1e-12) v = rng();
-  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  const r1 = clamp(rng(), 0, 1);
+  const r2 = clamp(rng(), 0, 1);
+  const u = Math.max(1e-12, 1.0 - r1);
+  return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * r2);
 }
 
 export function computeHookPts(mouthScale, out) {
