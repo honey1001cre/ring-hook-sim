@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>フック設定（リングフック）3D剛体物理シミュレーター v4.6</title>
+  <title>フック設定（リングフック）3D剛体物理シミュレーター v4.7</title>
 </head>
 <body>
 
@@ -12,22 +12,21 @@
     <strong>描画/物理エラーが発生し停止しました</strong>
     <div id="errText"></div>
     <div class="err-actions">
-      <button class="err-btn" id="btnErrCopy">コピー</button>
-      <button class="err-btn" id="btnErrReset">物理リセット</button>
+      <button type="button" class="err-btn" id="btnErrCopy">コピー</button>
+      <button type="button" class="err-btn" id="btnErrReset">物理リセット</button>
     </div>
   </div>
 
   <!-- 上部スリムヘッダー -->
   <header id="topHeader">
     <div class="hdr-title">
-      <span class="ver-badge">v4.6</span>
-      <span>フック設定 3D物理シミュレーター</span>
-      <span class="long-title" style="color:#64748b;font-weight:600;">（5mmリング・浮き幅3段プリセット）</span>
+      <span class="ver-badge">v4.7</span>
+      <span class="hdr-title-pc">フック設定 3Dシミュレーター</span>
+      <span class="hdr-title-sp">フック設定 3D</span>
     </div>
     <div class="hdr-tools">
-      <button class="chip-btn" id="btnCol">コライダー表示</button>
-      <button class="chip-btn" id="btnSlow">0.3xスロー</button>
-      <button class="chip-btn" id="btnDrawer">台・距離・ブレ</button>
+      <button type="button" class="chip-btn" id="btnSlow">0.3xスロー</button>
+      <button type="button" class="chip-btn" id="btnDrawer">⚙ 設定</button>
     </div>
   </header>
 
@@ -35,13 +34,20 @@
   <div id="stageWrap">
     <canvas id="simCanvas"></canvas>
 
-    <!-- 左上フェーズ＆距離HUD -->
+    <!-- 初見向け1行ルールガイド（×で非表示可） -->
+    <div id="guidePill" role="note">
+      <span class="guide-pc">①横 → ②奥でフックに掛け、+4.5cm持ち上げて獲得！</span>
+      <span class="guide-sp">①横→②奥で+4.5cm獲得！</span>
+      <button type="button" id="btnCloseGuide" aria-label="操作ガイドを閉じる">×</button>
+    </div>
+
+    <!-- 左上フェーズ＆距離HUD（詳細数値はデフォルト非表示） -->
     <div id="hudOverlay">
       <div class="hud-row">
         <span class="phase-pill" id="hudPhase">待機中</span>
         <span class="swing-ind" id="hudSwing">揺れ: 静止</span>
       </div>
-      <div class="hud-row">
+      <div class="hud-row diag-hidden" id="hudMetrics">
         <span>ΔX:<span class="mono" id="hudDx">-22.0</span>cm</span>
         <span>ΔZ:<span class="mono" id="hudDz">+20.0</span>cm</span>
         <span>隙間:<span class="mono" id="hudGap">14.7</span>cm</span>
@@ -51,11 +57,11 @@
     <!-- 右上PiPワイプ＆モード切替 -->
     <div id="pipWrap">
       <div id="pipControls">
-        <button class="pip-btn active" data-pip="near">寄り</button>
-        <button class="pip-btn" data-pip="mid">中距離</button>
-        <button class="pip-btn" data-pip="side">真横</button>
-        <button class="pip-btn" data-pip="hook">フック固定</button>
-        <button class="pip-btn" data-pip="off">OFF</button>
+        <button type="button" class="pip-btn active" data-pip="near">寄り</button>
+        <button type="button" class="pip-btn" data-pip="mid">中距離</button>
+        <button type="button" class="pip-btn" data-pip="side">真横</button>
+        <button type="button" class="pip-btn" data-pip="hook">フック固定</button>
+        <button type="button" class="pip-btn" data-pip="off">OFF</button>
       </div>
       <div id="pipFrame">
         <div id="pipLabel">PiP: 寄り</div>
@@ -65,55 +71,60 @@
     <!-- 結果バナー -->
     <div id="resultBadge"></div>
 
-    <!-- 左下コンパクト診断ピル -->
-    <div id="diagPill">構成OK | ΔX:-22.0 ΔZ:+20.0 高:14.7 | 傾きα:90° 回転ψ:0° | リフト:0.0cm | 接触:0 | FPS:60</div>
+    <!-- 左下コンパクト診断ピル（デフォルト非表示・設定からON可） -->
+    <div id="diagPill" class="diag-hidden">構成OK | ΔX:-22.0 ΔZ:+20.0 高:14.7 | 傾きα:90° 回転ψ:0° | リフト:0.0cm | 接触:0 | FPS:60</div>
   </div>
 
-  <!-- 3Dステージ直下の常時表示カメラ＆ズームバー -->
-  <div id="camBar">
+  <!-- スマホ縦画面用のカメラ折りたたみトグル -->
+  <div id="camToggleBar">
+    <button type="button" id="btnCamToggle" aria-expanded="false">視点カメラ ▾</button>
+  </div>
+
+  <!-- 3Dステージ直下のカメラ＆ズームバー（スマホ時は初期折りたたみ） -->
+  <div id="camBar" class="sp-collapsed">
     <div class="zoom-group">
-      <button class="zoom-btn" id="btnZoomOut">− 離す</button>
+      <button type="button" class="zoom-btn" id="btnZoomOut">− 離す</button>
       <input id="slCamDist" type="range" min="24" max="180" step="1" value="96" aria-label="カメラ距離" />
       <span class="cam-readout" id="valCamDist">96cm</span>
-      <button class="zoom-btn" id="btnZoomIn">＋ 近づく</button>
+      <button type="button" class="zoom-btn" id="btnZoomIn">＋ 近づく</button>
     </div>
     <div class="preset-group">
-      <button class="cam-preset-btn" data-cam="wide">引き(全体)</button>
-      <button class="cam-preset-btn active" data-cam="std">標準</button>
-      <button class="cam-preset-btn" data-cam="auto">自動追従</button>
-      <button class="cam-preset-btn" data-cam="front">正面</button>
-      <button class="cam-preset-btn" data-cam="side">真横</button>
-      <button class="cam-preset-btn" data-cam="top">真上</button>
+      <button type="button" class="cam-preset-btn" data-cam="wide">引き(全体)</button>
+      <button type="button" class="cam-preset-btn active" data-cam="std">標準</button>
+      <button type="button" class="cam-preset-btn" data-cam="auto">自動追従</button>
+      <button type="button" class="cam-preset-btn" data-cam="front">正面</button>
+      <button type="button" class="cam-preset-btn" data-cam="side">真横</button>
+      <button type="button" class="cam-preset-btn" data-cam="top">真上</button>
     </div>
   </div>
 
   <!-- 下部固定アーケード操作バー -->
   <div id="arcadeBar">
-    <button id="btnMoveX" class="hold-btn">
-      ① 横移動（長押し）
+    <button type="button" id="btnMoveX" class="hold-btn">
+      ① 横移動<span class="hold-pc-note">（長押し）</span>
       <span class="hold-sub">キー: 1 / →（離して停止）</span>
     </button>
-    <button id="btnMoveZ" class="hold-btn" disabled>
-      ② 奥移動（長押し）
+    <button type="button" id="btnMoveZ" class="hold-btn" disabled>
+      ② 奥移動<span class="hold-pc-note">（長押し）</span>
       <span class="hold-sub">キー: 2 / ↑（離して下降）</span>
     </button>
-    <button id="btnReset" class="act-btn">リセット</button>
-    <button id="btnDemoGood" class="act-btn good">良い例デモ</button>
-    <button id="btnDemoBad" class="act-btn bad">悪い例デモ</button>
+    <button type="button" id="btnReset" class="act-btn">リセット</button>
+    <button type="button" id="btnDemoGood" class="act-btn good">良い例デモ</button>
+    <button type="button" id="btnDemoBad" class="act-btn bad">悪い例デモ</button>
   </div>
 
   <!-- 折りたたみ設定ドロワー -->
   <aside id="drawer">
     <div class="drawer-head">
-      <span>台・距離・ブレ設定 (v4.6)</span>
-      <button class="chip-btn" id="btnCloseDrawer">閉じる</button>
+      <span>台・距離・ブレ設定 (v4.7)</span>
+      <button type="button" class="chip-btn" id="btnCloseDrawer">閉じる</button>
     </div>
     <div class="drawer-body">
       <div class="sec-title">初期距離プリセット（実機スケール）</div>
       <div class="preset-row">
-        <button class="d-btn" data-dist="near">近め練習<br><small>(-12,+10,+10)</small></button>
-        <button class="d-btn active" data-dist="std">実機標準<br><small>(-22,+20,+18)</small></button>
-        <button class="d-btn" data-dist="far">遠め・高め<br><small>(-28,+24,+24)</small></button>
+        <button type="button" class="d-btn" data-dist="near">近め練習<br><small>(-12,+10,+10)</small></button>
+        <button type="button" class="d-btn active" data-dist="std">実機標準<br><small>(-22,+20,+18)</small></button>
+        <button type="button" class="d-btn" data-dist="far">遠め・高め<br><small>(-28,+24,+24)</small></button>
       </div>
 
       <div class="sl-row">
@@ -132,9 +143,9 @@
       <div class="sec-title">台・下降・フック設定</div>
       <div class="sl-lbl"><span>上部浮き幅プリセット（下降の深さ）</span></div>
       <div class="preset-row">
-        <button class="d-btn active" data-float="6">約1.5cm<br><small>現在 (6°)</small></button>
-        <button class="d-btn" data-float="10">約2.2cm<br><small>中間 (10°)</small></button>
-        <button class="d-btn" data-float="15">約3.0cm<br><small>浅め (15°)</small></button>
+        <button type="button" class="d-btn active" data-float="6">約1.5cm<br><small>現在 (6°)</small></button>
+        <button type="button" class="d-btn" data-float="10">約2.2cm<br><small>中間 (10°)</small></button>
+        <button type="button" class="d-btn" data-float="15">約3.0cm<br><small>浅め (15°)</small></button>
       </div>
       <div class="sl-row">
         <div class="sl-lbl"><span>下降目標角 α（上部浮き目安）</span><span class="sl-val" id="valTargetAngle">6° (約1.5cm)</span></div>
@@ -163,9 +174,9 @@
 
       <div class="sec-title">揺れのブレ（外乱ノイズ）</div>
       <div class="preset-row">
-        <button class="d-btn" data-noise="ideal">理想 0%</button>
-        <button class="d-btn active" data-noise="real">実機標準</button>
-        <button class="d-btn" data-noise="wild">不安定</button>
+        <button type="button" class="d-btn" data-noise="ideal">理想 0%</button>
+        <button type="button" class="d-btn active" data-noise="real">実機標準</button>
+        <button type="button" class="d-btn" data-noise="wild">不安定</button>
       </div>
       <div class="sl-row">
         <div class="sl-lbl"><span>残留揺れ</span><span class="sl-val" id="valNResid">0.20</span></div>
@@ -184,10 +195,17 @@
         <input id="slNTwist" type="range" min="0" max="1" step="0.05" value="0.20" />
       </div>
 
+      <div class="sec-title">表示・検証オプション</div>
+      <div class="preset-row">
+        <button type="button" class="d-btn" id="btnCol">コライダー表示</button>
+        <button type="button" class="d-btn" id="btnDiag">詳細数値・診断</button>
+        <button type="button" class="d-btn" id="btnShowGuide">ガイド再表示</button>
+      </div>
+
       <div class="note-box">
-        <b>3D物理仕様と近似の限界 (v4.6)：</b><br>
+        <b>3D物理仕様と近似の限界 (v4.7)：</b><br>
         ・<b>実機寸法：</b>Oリング直径 10 cm・<b>線径 5.0 mm</b>（半径 2.5 mm）、真鍮フック線径 4.4 mm・高さ 2.8 cm。<br>
-        ・<b>厳密計算：</b>固定480Hz・4反復の6-DOF XPBD剛体物理。片側チェーン拘束、低空気抵抗の自然振り子、32点リング対プレート床（回転速度込みクーロン摩擦）、24分割リングカプセル対7分割 <code>HOOK_PTS</code> フックカプセルの3D線分最短距離衝突、実プレート質量リフト（<code>plateLift &ge; 4.5cm</code>で獲得）を計算。<br>
+        ・<b>厳密計算：</b>固定480Hz・4反復の6-DOF XPBD剛体物理。片側チェーン拘束、低空気抵抗の自然振り子、32点リング対プレート＋筐体底面、24分割リングカプセル対7分割 <code>HOOK_PTS</code> フックカプセルの3D線分最短距離衝突、速度レベルクーロン摩擦、実プレート質量リフト（<code>plateLift &ge; 4.5cm</code>で獲得）を計算。<br>
         ・<b>近似部分：</b>22粒ボールチェーンは1コマずつの剛体衝突ではなく片側拘束＋たるみ表現、鎖による回転は低剛性ねじりバネ＋加減速/斜め揺れカップリング＋確率外乱による近似です。
       </div>
     </div>

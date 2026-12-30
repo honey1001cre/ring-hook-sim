@@ -1,0 +1,185 @@
+/* v4.7 UI改善・スマホ長押し保護・縦画面最適化オーバーレイ */
+
+/* 診断系・非表示ユーティリティ */
+body #diagPill.diag-hidden,
+body #hudMetrics.diag-hidden,
+body #guidePill.is-hidden {
+  display: none !important;
+}
+
+/* ヘッダーのPC/スマホ出し分け */
+.hdr-title-sp {
+  display: none;
+}
+
+/* 初見向け1行ルールガイド */
+#guidePill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px 6px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.25);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#guidePill .guide-sp {
+  display: none;
+}
+
+#btnCloseGuide {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+#btnCloseGuide:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* スマホ用カメラトグル（PCでは非表示） */
+#camToggleBar {
+  display: none;
+}
+
+/* 長押し操作の誤爆・テキスト選択・長押しメニュー完全抑止 */
+#simCanvas,
+#arcadeBar,
+#arcadeBar button {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#arcadeBar .hold-btn.is-pressed {
+  transform: scale(0.975);
+  filter: brightness(0.92);
+}
+
+/* スマホ縦画面最適化 (<= 640px) */
+@media (max-width: 640px) {
+  .hdr-title-pc {
+    display: none;
+  }
+  .hdr-title-sp {
+    display: inline;
+  }
+
+  #guidePill {
+    top: 6px;
+    padding: 4px 6px 4px 12px;
+    font-size: 11.5px;
+  }
+  #guidePill .guide-pc {
+    display: none;
+  }
+  #guidePill .guide-sp {
+    display: inline;
+  }
+
+  /* ガイド表示中のみ左上HUD・右上PiPを下げて重なりを回避 */
+  #stageWrap:has(#guidePill:not(.is-hidden)) #hudOverlay,
+  #stageWrap:has(#guidePill:not(.is-hidden)) #pipWrap {
+    top: 40px;
+  }
+
+  /* PiPボタンをコンパクト化 */
+  #pipControls {
+    gap: 2px;
+  }
+  #pipControls .pip-btn {
+    padding: 2px 5px;
+    font-size: 10px;
+  }
+
+  /* カメラバーを折りたたみ可能に */
+  #camToggleBar {
+    display: flex;
+    justify-content: center;
+    background: #f1f5f9;
+    border-top: 1px solid #cbd5e1;
+    padding: 3px 8px;
+  }
+  #btnCamToggle {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 0;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  body #camBar.sp-collapsed {
+    display: none !important;
+  }
+
+  /* 下部操作ドックを親指押ししやすい2段グリッドへ */
+  body #arcadeBar {
+    display: grid !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px 8px max(10px, env(safe-area-inset-bottom));
+  }
+  body #arcadeBar #btnMoveX {
+    grid-column: 1 / 4;
+    min-height: 52px;
+    font-size: 14px;
+  }
+  body #arcadeBar #btnMoveZ {
+    grid-column: 4 / 7;
+    min-height: 52px;
+    font-size: 14px;
+  }
+  body #arcadeBar #btnReset {
+    grid-column: 1 / 3;
+    min-height: 38px;
+    font-size: 12px;
+  }
+  body #arcadeBar #btnDemoGood {
+    grid-column: 3 / 5;
+    min-height: 38px;
+    font-size: 12px;
+  }
+  body #arcadeBar #btnDemoBad {
+    grid-column: 5 / 7;
+    min-height: 38px;
+    font-size: 12px;
+  }
+  #arcadeBar .hold-sub,
+  #arcadeBar .hold-pc-note {
+    display: none;
+  }
+}
