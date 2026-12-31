@@ -1,4 +1,4 @@
-// DOM参照・HUD更新・操作イベント配線 v5.0（状態管理バグ解消・実戦相対レシピ・手動ズレ計測・揺れ/傾き設定）
+// DOM参照・HUD更新・操作イベント配線 v6.6（Web Worker並列探索統合・状態管理・実戦相対レシピ・手動ズレ計測）
 
 import './ui-polish.css';
 import { APP_VERSION, PHASE_JP, L_CHAIN, R, safeAcos, qRot } from './constants.js';
@@ -12,7 +12,8 @@ import {
   getRingHookClearance,
   getEstimatedTopFloatCm
 } from './physics.js';
-import { getCachedPlan, createDemoPlannerJob } from './demo-planner.js';
+import { getCachedPlan } from './demo-planner.js';
+import { createPlannerClient } from './planner-client.js';
 
 const _hudVec = [0, 0, 0];
 const HOME_BASE_Y = L_CHAIN + 2 * R;
@@ -267,11 +268,10 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   const pointers = new Map();
   const holdReleasers = [];
   const recipe = ensureRecipeBanner(el.stageWrap);
+  const plannerClient = createPlannerClient();
   let lastPinchDist = 0;
   let showDiag = false;
   let showTargetGuide = true;
-  let plannerRafId = 0;
-  let activeJob = null;
 
   S._uiState = uiState;
   S._activePlan = null;
@@ -346,8 +346,9 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     if (!recipe) return;
     if (el.guidePill) el.guidePill.classList.add('is-hidden');
     clearManualDiff();
+    const pct = total > 0 ? Math.min(99, Math.round((progress / total) * 100)) : 0;
     recipe.root.className = 'is-visible is-loading';
-    recipe.head.textContent = `最適ルート探索中… (${progress}/${total})`;
+    recipe.head.textContent = `最適ルート物理探索中… ${pct}%`;
     recipe.sub.textContent = `${stageLabel}（もう一度押すと中止）`;
     syncBannerOffset();
   }
@@ -369,7 +370,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
     const tier = plan.winRate >= 60 ? 'tier-high' : (plan.winRate >= 30 ? 'tier-mid' : 'tier-low');
     const warn = plan.winRate < 30 ? ' ⚠撤退圏' : '';
-    const noiseNote = (S.nJitter > 0 || S.nVib > 0 || S.nTwist > 0) ? '・実戦ブレ込み再生' : '';
+    const noiseNote = (S.nJitter > 0 || S.nVib > 0 || S.nTwist > 0) ? '・実戦ブレ込み再生' : '・操作誤差マージン評価';
 
     recipe.root.className = `is-visible ${tier}`;
     recipe.head.textContent =
@@ -380,15 +381,10 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
 
   function cancelPlanner(clearBanner = false) {
-    const wasPlanning = !!activeJob || !!S._planningDemo;
-    if (plannerRafId) {
-      cancelAnimationFrame(plannerRafId);
-      plannerRafId = 0;
-    }
-    activeJob = null;
+    const wasPlanning = plannerClient.isRunning() || !!S._planningDemo;
+    plannerClient.cancel();
     S._planningDemo = false;
     if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
-    // 探索中に中断/リセットされた場合は必ずローディングバナーも閉じる（固着バグ防止）
     if (clearBanner || wasPlanning) hideRecipe();
   }
 
@@ -415,7 +411,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
 
   function startAdaptiveGoodDemo() {
-    if (activeJob) {
+    if (plannerClient.isRunning() || S._planningDemo) {
       cancelPlanner(true);
       return;
     }
@@ -428,36 +424,23 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     resetPhysics(S, true);
     S._planningDemo = true;
     if (el.btnDemoGood) el.btnDemoGood.textContent = '探索中…';
-    const job = createDemoPlannerJob(S);
-    activeJob = job;
-    showRecipeLoading(0, 44, '3戦術ゾーン走査中');
+    showRecipeLoading(0, 40, '物理特性をプローブ中');
 
-    const tick = () => {
-      if (activeJob !== job) return;
-      try {
-        const tStart = performance.now();
-        let st;
-        do {
-          st = job.step();
-        } while (!st.done && (performance.now() - tStart) < 12);
-
-        if (!st.done) {
-          showRecipeLoading(st.progress, st.total, st.stageLabel);
-          plannerRafId = requestAnimationFrame(tick);
-        } else {
-          plannerRafId = 0;
-          activeJob = null;
-          S._planningDemo = false;
-          if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
-          playPlannedGoodDemo(st.result);
-        }
-      } catch (err) {
+    plannerClient.start(S, {
+      onProgress(progress, total, stageLabel) {
+        if (!S._planningDemo) return;
+        showRecipeLoading(progress, total, stageLabel);
+      },
+      onDone(plan) {
+        S._planningDemo = false;
+        if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
+        playPlannedGoodDemo(plan);
+      },
+      onError(err) {
         cancelPlanner(true);
-        throw err;
+        console.error('Planner error:', err);
       }
-    };
-
-    plannerRafId = requestAnimationFrame(tick);
+    });
   }
 
   function releaseAllHolds() {
@@ -502,6 +485,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     renderApp.resize();
     syncBannerOffset();
   });
+  window.addEventListener('beforeunload', () => plannerClient.dispose());
   requestAnimationFrame(syncBannerOffset);
 
   if (recipe && recipe.closeBtn) {
@@ -669,7 +653,6 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     () => { if (!S.demo && !S._planningDemo) stopMoveZ(S); }
   );
 
-  // Rキーはデモ中・探索中でも中断リセットできるようガード前に判定
   window.addEventListener('keydown', (e) => {
     if (e.repeat || isEditableTarget(e.target)) return;
     if (e.key === 'r' || e.key === 'R') {
@@ -847,7 +830,6 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     });
   }
 
-  // v5.0 揺れ・傾きやすさ・反発スライダー
   if (el.slLinDamp) {
     el.slLinDamp.addEventListener('input', () => {
       onConfigChanged();
