@@ -111,3 +111,13 @@ test('P6. 近め設定（homeX=-8, homeZ=8）：境界クランプ＆重複排�
     assert.ok(plan.targetZ >= BOUND_Z_MIN && plan.targetZ <= 7.5);
   }
 });
+
+test('P7. 初期高さ変更（gap=22cm / homeY=52cm）：位相追従＋広域フォールバックで高勝率ルートを発見する', () => {
+  clearPlanCache();
+  const S = createSimState({ rng: createRng(13) });
+  S.homeY = 52.0; // 標準18cmより+4cm（約半周期ズレ）
+  resetPhysics(S, true);
+  const plan = runJobToEnd(S);
+  assert.equal(plan.found, true, 'should find winning route at gap=22cm');
+  assert.ok(plan.winRate >= 80, `expected winRate >= 80% after phase tracking, got ${plan.winRate}%`);
+});

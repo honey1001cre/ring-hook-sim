@@ -1,4 +1,4 @@
-// 3戦術ゾーン自動探索＋適応フォールバック＋2段階共通乱数20試行MC プランナー (v5.0・DOM非依存)
+// 3戦術ゾーン自動探索＋着床X/Z位相自動追従＋6位相フォールバック＋局所微調整＋共通乱数20試行MC プランナー (v5.1・DOM非依存)
 
 import {
   FIXED_DT,
@@ -28,6 +28,12 @@ const SAFE_WIN_LIFT = 6.0;
 const DEFAULT_MC_TRIALS = 20;
 const COARSE_MC_TRIALS = 8;
 const MAX_CACHE = 32;
+
+// 基準設定（3戦術ゾーン抽出時のリファレンス）
+const REF_HOME_Y = 48.0;
+const REF_HOME_Z = 20.0;
+const REF_VDOWN = 8.5;
+const REF_TDELAY = 0.15;
 
 // v5.0 高精細探索（8,820通り＋感度検証）から抽出した3戦術ゾーン代表候補
 const ZONE_RIGHT = [
@@ -158,62 +164,134 @@ function snapshotConfig(S) {
   };
 }
 
-function clampAndDedupeCandidates(rawList, cfg) {
+function wrapPhaseSec(sec) {
+  const w = ((sec % PENDULUM_T) + PENDULUM_T) % PENDULUM_T;
+  return Number(w.toFixed(2));
+}
+
+function computeArrivalDeltas(cfg) {
+  const lowY = getHeadLowY(cfg);
+  const curDown = Math.max(0, cfg.homeY - lowY) / Math.max(1.0, cfg.vDown);
+  const refDown = Math.max(0, REF_HOME_Y - lowY) / REF_VDOWN;
+  const dtDown = curDown - refDown;
+  const dtDelay = cfg.tDelay - REF_TDELAY;
+  const dtZ = (cfg.homeZ - REF_HOME_Z) / VZ_HEAD;
+  return {
+    dtTotal: dtDown + dtDelay + dtZ,
+    dtZTouch: dtDown + dtDelay
+  };
+}
+
+function candKey(c) {
+  return `${c.targetX.toFixed(2)}|${c.waitDur.toFixed(2)}|${c.targetZ.toFixed(2)}`;
+}
+
+function clampAndDedupeCandidates(rawList, cfg, existingKeys = null) {
   const out = [];
-  const seen = new Set();
+  const seen = new Set(existingKeys || []);
   for (const c of rawList) {
     const targetX = Number(clamp(c.targetX, cfg.homeX + 0.5, BOUND_X_MAX - 0.2).toFixed(2));
-    const waitDur = Number(Math.max(0, (c.phaseFrac ?? 0) * PENDULUM_T).toFixed(2));
+    const waitDur = Number.isFinite(c.waitDur)
+      ? Number(Math.max(0, c.waitDur).toFixed(2))
+      : Number(Math.max(0, (c.phaseFrac ?? 0) * PENDULUM_T).toFixed(2));
     const targetZ = Number(clamp(c.targetZ, BOUND_Z_MIN + 0.2, cfg.homeZ - 0.5).toFixed(2));
-    const k = `${targetX.toFixed(2)}|${waitDur.toFixed(2)}|${targetZ.toFixed(2)}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push({
+    const item = {
       group: c.group,
       zone: c.zone,
       targetX,
       waitDur,
-      targetZ,
-      phaseFrac: c.phaseFrac ?? 0
-    });
+      targetZ
+    };
+    const k = candKey(item);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(item);
   }
   return out;
 }
 
 function buildOrderedCandidates(cfg) {
   const deg = cfg.targetAngleDeg;
-  let ordered;
+  let base;
   if (deg <= 8) {
-    ordered = [...ZONE_RIGHT, ...ZONE_FRONT_SWING, ...ZONE_LEFT_FRONT];
+    base = [...ZONE_RIGHT, ...ZONE_FRONT_SWING, ...ZONE_LEFT_FRONT];
   } else if (deg <= 24) {
-    ordered = [...ZONE_LEFT_FRONT, ...ZONE_FRONT_SWING, ...ZONE_RIGHT];
+    base = [...ZONE_LEFT_FRONT, ...ZONE_FRONT_SWING, ...ZONE_RIGHT];
   } else {
-    ordered = [...ZONE_FRONT_SWING, ...ZONE_LEFT_FRONT, ...ZONE_RIGHT];
+    base = [...ZONE_FRONT_SWING, ...ZONE_LEFT_FRONT, ...ZONE_RIGHT];
   }
-  return clampAndDedupeCandidates(ordered, cfg);
+
+  const { dtTotal, dtZTouch } = computeArrivalDeltas(cfg);
+  if (Math.abs(dtTotal) < 0.04 && Math.abs(dtZTouch) < 0.04) {
+    return clampAndDedupeCandidates(base, cfg);
+  }
+
+  // 高さ・距離・速度・ラグ変更時は、着床X位相シフト候補＋Z帯追従候補＋元アンカーを併用
+  const shifted = base.map((c) => ({
+    group: c.group,
+    zone: c.zone,
+    targetX: c.targetX,
+    waitDur: wrapPhaseSec((c.phaseFrac ?? 0) * PENDULUM_T - dtTotal),
+    targetZ: c.targetZ
+  }));
+
+  const zTracked = [];
+  if (Math.abs(dtZTouch) >= 0.15) {
+    zTracked.push(
+      { group: 'right', zone: '右止め・高さ位相追従', targetX: 3.40, waitDur: wrapPhaseSec(0.89 - dtTotal), targetZ: 1.2 },
+      { group: 'right', zone: '右止め・高さ位相追従', targetX: 2.65, waitDur: wrapPhaseSec(0.36 - dtTotal), targetZ: 3.2 },
+      { group: 'right', zone: '右止め・高さ位相追従', targetX: 2.85, waitDur: wrapPhaseSec(0.22 - dtTotal), targetZ: 3.2 },
+      { group: 'left',  zone: '左手前止め・高さ位相追従', targetX: -3.00, waitDur: wrapPhaseSec(0.36 - dtTotal), targetZ: 0.6 },
+      { group: 'left',  zone: '左手前止め・高さ位相追従', targetX: -2.00, waitDur: wrapPhaseSec(0.42 - dtTotal), targetZ: 1.2 }
+    );
+  }
+
+  const anchors = [
+    ZONE_RIGHT[0], ZONE_RIGHT[1],
+    ZONE_LEFT_FRONT[0], ZONE_LEFT_FRONT[2],
+    ZONE_FRONT_SWING[0], ZONE_FRONT_SWING[2]
+  ];
+  return clampAndDedupeCandidates([...zTracked, ...shifted, ...anchors], cfg);
 }
 
-// 標準外設定やMC全敗時に使う適応36点グリッド
+// 低勝率またはStage1全滅時に発動する適応64点グリッド（6位相×0.17s刻みで空白位相を排除）
 function buildFallbackCandidates(cfg, existingKeys) {
-  const xs = [-3.5, -2.0, -0.5, 1.0, 2.5, 4.0];
-  const phases = [0.00, 0.35, 0.72];
-  const zs = [0.5, 4.5];
+  const phases6 = [0.00, 0.17, 0.34, 0.51, 0.68, 0.85];
   const raw = [];
-  for (const z of zs) {
-    for (const x of xs) {
-      for (const phaseFrac of phases) {
-        const group = z >= 3.0 ? 'front' : (x < 0 ? 'left' : 'right');
-        const zone = group === 'front'
-          ? '手前止め・奥振り込み(適応)'
-          : (group === 'left' ? '左手前止め(適応)' : '右止め(適応)');
-        raw.push({ group, zone, targetX: x, phaseFrac, targetZ: z });
+  for (const z of [0.0, 1.2, 3.2]) {
+    for (const x of [2.5, 3.35]) {
+      for (const phaseFrac of phases6) {
+        raw.push({ group: 'right', zone: '右止め(広域適応)', targetX: x, phaseFrac, targetZ: z });
       }
     }
   }
-  return clampAndDedupeCandidates(raw, cfg).filter((c) => {
-    const k = `${c.targetX.toFixed(2)}|${c.waitDur.toFixed(2)}|${c.targetZ.toFixed(2)}`;
-    return !existingKeys.has(k);
-  });
+  for (const z of [0.6, 1.2]) {
+    for (const x of [-3.0, -2.0]) {
+      for (const phaseFrac of phases6) {
+        raw.push({ group: 'left', zone: '左手前止め(広域適応)', targetX: x, phaseFrac, targetZ: z });
+      }
+    }
+  }
+  for (const phaseFrac of [0.06, 0.28, 0.52, 0.76]) {
+    raw.push({ group: 'front', zone: '手前止め・奥振り込み(広域適応)', targetX: -0.5, phaseFrac, targetZ: 4.8 });
+  }
+  return clampAndDedupeCandidates(raw, cfg, existingKeys);
+}
+
+// トップ候補の周囲6点（1段座標降下）を生成
+function buildPolishNeighbors(cfg, base, seenKeys) {
+  const raw = [];
+  for (const dx of [-0.35, 0.35]) {
+    raw.push({ ...base, targetX: base.targetX + dx });
+  }
+  for (const dw of [-0.08, 0.08]) {
+    const nextW = base.waitDur + dw >= 0 ? base.waitDur + dw : wrapPhaseSec(base.waitDur + dw);
+    raw.push({ ...base, waitDur: nextW });
+  }
+  for (const dz of [-0.6, 0.6]) {
+    raw.push({ ...base, targetZ: base.targetZ + dz });
+  }
+  return clampAndDedupeCandidates(raw, cfg, seenKeys);
 }
 
 function describePhaseLabel(waitDur) {
@@ -300,19 +378,36 @@ function runSingleTrial(cfg, cand, { useNoise, hardReset, seed, jx = 0, jw = 0, 
   };
 }
 
-function pickDiverseWinners(winners, limit) {
+function pickDiverseWinners(winners, limit, rankByDensity = false) {
+  let ordered = winners;
+  if (rankByDensity && winners.length > 1) {
+    ordered = winners.map((c) => {
+      let neigh = 0;
+      for (const o of winners) {
+        if (
+          Math.abs(o.targetX - c.targetX) <= 1.2 &&
+          Math.abs(o.targetZ - c.targetZ) <= 1.6 &&
+          Math.abs(o.waitDur - c.waitDur) <= 0.22
+        ) {
+          neigh++;
+        }
+      }
+      return { ...c, _neigh: neigh };
+    }).sort((a, b) => b._neigh - a._neigh);
+  }
+
   const picked = [];
   const isClose = (a, b) =>
-    Math.abs(a.targetX - b.targetX) < 1.0 &&
-    Math.abs(a.targetZ - b.targetZ) < 1.0 &&
-    Math.abs(a.waitDur - b.waitDur) < 0.2;
+    Math.abs(a.targetX - b.targetX) < 0.7 &&
+    Math.abs(a.targetZ - b.targetZ) < 0.8 &&
+    Math.abs(a.waitDur - b.waitDur) < 0.10;
 
-  for (const g of ['left', 'right', 'front']) {
+  for (const g of ['right', 'left', 'front']) {
     if (picked.length >= limit) break;
-    const hit = winners.find((w) => w.group === g && !picked.some((p) => isClose(p, w)));
+    const hit = ordered.find((w) => w.group === g && !picked.some((p) => isClose(p, w)));
     if (hit) picked.push(hit);
   }
-  for (const w of winners) {
+  for (const w of ordered) {
     if (picked.length >= limit) break;
     if (!picked.some((p) => isClose(p, w))) picked.push(w);
   }
@@ -330,6 +425,12 @@ function buildSharedMcSamples(trials) {
   }));
 }
 
+function isBetterEval(a, b) {
+  if (!b) return true;
+  if (a.wins !== b.wins) return a.wins > b.wins;
+  return a.avgLift > b.avgLift;
+}
+
 // 1ステップ(=1試行)ずつ進められる非同期・キャンセル可能ジョブを生成
 export function createDemoPlannerJob(S, options = {}) {
   const key = getPlanConfigKey(S);
@@ -337,15 +438,15 @@ export function createDemoPlannerJob(S, options = {}) {
   const mcTrials = Math.max(4, Math.floor(options.mcTrials ?? DEFAULT_MC_TRIALS));
   const coarseTrials = Math.min(COARSE_MC_TRIALS, mcTrials);
   const refineExtra = Math.max(0, mcTrials - coarseTrials);
+  // 8試行なら7勝(87.5%)未満で広域フォールバックへ進み、60%台の凡庸解での早打ち切りを防ぐ
+  const fallbackThresholdWins = Math.max(1, coarseTrials - 1);
 
   const candidates = buildOrderedCandidates(cfg);
-  const existingKeys = new Set(
-    candidates.map((c) => `${c.targetX.toFixed(2)}|${c.waitDur.toFixed(2)}|${c.targetZ.toFixed(2)}`)
-  );
+  const seenKeys = new Set(candidates.map(candKey));
   let fallbackCandidates = [];
   let fallbackUsed = false;
 
-  let stage = 'screen'; // screen -> mc_coarse -> (fallback -> mc_coarse) -> mc_refine -> done
+  let stage = 'screen'; // screen -> mc_coarse -> (fallback -> mc_coarse) -> polish_screen -> polish_mc -> mc_refine -> done
   let screenIdx = 0;
   let fallbackIdx = 0;
   let screenWinners = [];
@@ -356,8 +457,18 @@ export function createDemoPlannerJob(S, options = {}) {
   let mcTrialIdx = 0;
   let mcWins = 0;
   let mcLiftSum = 0;
+  let batchBestWins = 0;
   let evaluated = [];
-  let bestCand = null;
+  let bestOverall = null;
+
+  let polishCandidates = [];
+  let polishScreenIdx = 0;
+  let polishFinalists = [];
+  let polishCandIdx = 0;
+  let polishTrialIdx = 0;
+  let polishWins = 0;
+  let polishLiftSum = 0;
+
   let refineIdx = 0;
   let completedSteps = 0;
   let finalResult = null;
@@ -395,31 +506,6 @@ export function createDemoPlannerJob(S, options = {}) {
     };
   }
 
-  function triggerFallback() {
-    fallbackUsed = true;
-    screenWinners = [];
-    evaluated = [];
-    fallbackCandidates = buildFallbackCandidates(cfg, existingKeys);
-    if (fallbackCandidates.length === 0) {
-      return false;
-    }
-    stage = 'fallback';
-    fallbackIdx = 0;
-    return true;
-  }
-
-  function enterCoarseMc() {
-    finalists = pickDiverseWinners(screenWinners, 3);
-    if (finalists.length === 0) return false;
-    stage = 'mc_coarse';
-    mcCandIdx = 0;
-    mcTrialIdx = 0;
-    mcWins = 0;
-    mcLiftSum = 0;
-    evaluated = [];
-    return true;
-  }
-
   function buildFinalPlan(cand, wins, trials) {
     const ci = computeWilsonCI(wins, trials);
     return {
@@ -437,6 +523,65 @@ export function createDemoPlannerJob(S, options = {}) {
       tMoveX: cand.tMoveX,
       tMoveZ: cand.tMoveZ,
       fallbackUsed
+    };
+  }
+
+  function triggerFallback() {
+    fallbackUsed = true;
+    screenWinners = [];
+    evaluated = [];
+    fallbackCandidates = buildFallbackCandidates(cfg, seenKeys);
+    for (const c of fallbackCandidates) seenKeys.add(candKey(c));
+    if (fallbackCandidates.length === 0) return false;
+    stage = 'fallback';
+    fallbackIdx = 0;
+    return true;
+  }
+
+  function enterCoarseMc(rankByDensity = false) {
+    finalists = pickDiverseWinners(screenWinners, 5, rankByDensity);
+    if (finalists.length === 0) return false;
+    stage = 'mc_coarse';
+    mcCandIdx = 0;
+    mcTrialIdx = 0;
+    mcWins = 0;
+    mcLiftSum = 0;
+    batchBestWins = 0;
+    evaluated = [];
+    return true;
+  }
+
+  function enterPolishOrRefine() {
+    if (!bestOverall || bestOverall.wins <= 0) {
+      return finishWith(makeNoRouteResult());
+    }
+    if (bestOverall.wins < coarseTrials) {
+      polishCandidates = buildPolishNeighbors(cfg, bestOverall, seenKeys);
+      for (const c of polishCandidates) seenKeys.add(candKey(c));
+      if (polishCandidates.length > 0) {
+        stage = 'polish_screen';
+        polishScreenIdx = 0;
+        polishFinalists = [];
+        return {
+          done: false,
+          progress: completedSteps,
+          total: completedSteps + polishCandidates.length + coarseTrials + refineExtra,
+          stageLabel: '最有力ルートの周囲を微調整中',
+          result: null
+        };
+      }
+    }
+    if (refineExtra <= 0) {
+      return finishWith(buildFinalPlan(bestOverall, bestOverall.wins, coarseTrials));
+    }
+    stage = 'mc_refine';
+    refineIdx = 0;
+    return {
+      done: false,
+      progress: completedSteps,
+      total: completedSteps + refineExtra,
+      stageLabel: `最有力ルートの勝率を精査中 (${coarseTrials}/${mcTrials})`,
+      result: null
     };
   }
 
@@ -467,7 +612,7 @@ export function createDemoPlannerJob(S, options = {}) {
 
         if (screenIdx >= candidates.length) {
           if (screenWinners.length > 0) {
-            enterCoarseMc();
+            enterCoarseMc(false);
           } else if (!triggerFallback()) {
             return finishWith(makeNoRouteResult());
           }
@@ -475,8 +620,8 @@ export function createDemoPlannerJob(S, options = {}) {
 
         const estRemain = (candidates.length - screenIdx)
           + (stage === 'fallback'
-            ? fallbackCandidates.length + coarseTrials + refineExtra
-            : Math.min(3, Math.max(1, screenWinners.length)) * coarseTrials + refineExtra);
+            ? fallbackCandidates.length + coarseTrials * 2 + refineExtra
+            : Math.min(5, Math.max(1, screenWinners.length)) * coarseTrials + refineExtra);
         return {
           done: false,
           progress: completedSteps,
@@ -505,18 +650,18 @@ export function createDemoPlannerJob(S, options = {}) {
         fallbackIdx++;
 
         if (fallbackIdx >= fallbackCandidates.length) {
-          if (!enterCoarseMc()) {
-            return finishWith(makeNoRouteResult());
+          if (!enterCoarseMc(true)) {
+            return enterPolishOrRefine();
           }
         }
 
         const estRemain = (fallbackCandidates.length - fallbackIdx)
-          + Math.min(3, Math.max(1, screenWinners.length)) * coarseTrials + refineExtra;
+          + Math.min(5, Math.max(1, screenWinners.length)) * coarseTrials + refineExtra;
         return {
           done: false,
           progress: completedSteps,
           total: completedSteps + estRemain,
-          stageLabel: '適応グリッド広域探索中',
+          stageLabel: '高さ・位相ズレを広域探索中',
           result: null
         };
       }
@@ -537,13 +682,19 @@ export function createDemoPlannerJob(S, options = {}) {
         mcLiftSum += r.maxLift;
         mcTrialIdx++;
 
-        if (mcTrialIdx >= coarseTrials) {
-          evaluated.push({
-            ...cand,
-            wins: mcWins,
-            liftSum: mcLiftSum,
-            avgLift: mcLiftSum / coarseTrials
-          });
+        // 無損失の早期枝刈り（残り全勝しても現行ベストに並ばない候補を打ち切り）
+        const floorToMatch = Math.max(bestOverall ? bestOverall.wins : 0, batchBestWins);
+        const maxPossibleWins = mcWins + (coarseTrials - mcTrialIdx);
+        if (mcTrialIdx >= coarseTrials || maxPossibleWins < floorToMatch) {
+          if (mcTrialIdx >= coarseTrials) {
+            if (mcWins > batchBestWins) batchBestWins = mcWins;
+            evaluated.push({
+              ...cand,
+              wins: mcWins,
+              liftSum: mcLiftSum,
+              avgLift: mcLiftSum / coarseTrials
+            });
+          }
           mcCandIdx++;
           mcTrialIdx = 0;
           mcWins = 0;
@@ -553,25 +704,22 @@ export function createDemoPlannerJob(S, options = {}) {
         if (mcCandIdx >= finalists.length) {
           evaluated.sort((a, b) => (b.wins - a.wins) || (b.avgLift - a.avgLift));
           const top = evaluated[0];
-          if (!top || top.wins <= 0) {
-            // Stage 1の針の穴解がMC全敗した場合も、未実行なら適応フォールバックへ進む
-            if (!fallbackUsed && triggerFallback()) {
+          if (top && top.wins > 0 && isBetterEval(top, bestOverall)) {
+            bestOverall = { ...top };
+          }
+
+          if ((!bestOverall || bestOverall.wins < fallbackThresholdWins) && !fallbackUsed) {
+            if (triggerFallback()) {
               return {
                 done: false,
                 progress: completedSteps,
-                total: completedSteps + fallbackCandidates.length + coarseTrials,
-                stageLabel: '適応グリッド広域探索中',
+                total: completedSteps + fallbackCandidates.length + coarseTrials * 2 + refineExtra,
+                stageLabel: '高さ・位相ズレを広域探索中',
                 result: null
               };
             }
-            return finishWith(makeNoRouteResult());
           }
-          if (refineExtra <= 0) {
-            return finishWith(buildFinalPlan(top, top.wins, coarseTrials));
-          }
-          bestCand = top;
-          refineIdx = 0;
-          stage = 'mc_refine';
+          return enterPolishOrRefine();
         }
 
         const remainCoarse = (finalists.length - mcCandIdx) * coarseTrials - mcTrialIdx;
@@ -584,9 +732,106 @@ export function createDemoPlannerJob(S, options = {}) {
         };
       }
 
-      // Stage 2b: 1位候補のみ追加試行で20試行MCの統計精度を確定
+      if (stage === 'polish_screen') {
+        const cand = polishCandidates[polishScreenIdx];
+        const r = runSingleTrial(cfg, cand, {
+          useNoise: false,
+          hardReset: true,
+          seed: 4000 + polishScreenIdx
+        });
+        completedSteps++;
+        if (r.win) {
+          polishFinalists.push({
+            ...cand,
+            tMoveX: r.tMoveX,
+            tMoveZ: r.tMoveZ,
+            idealLift: r.maxLift
+          });
+        }
+        polishScreenIdx++;
+
+        if (polishScreenIdx >= polishCandidates.length) {
+          if (polishFinalists.length > 0) {
+            stage = 'polish_mc';
+            polishCandIdx = 0;
+            polishTrialIdx = 0;
+            polishWins = 0;
+            polishLiftSum = 0;
+          } else if (refineExtra <= 0) {
+            return finishWith(buildFinalPlan(bestOverall, bestOverall.wins, coarseTrials));
+          } else {
+            stage = 'mc_refine';
+            refineIdx = 0;
+          }
+        }
+
+        const estRemain = (polishCandidates.length - polishScreenIdx)
+          + polishFinalists.length * coarseTrials + refineExtra;
+        return {
+          done: false,
+          progress: completedSteps,
+          total: completedSteps + estRemain,
+          stageLabel: '最有力ルートの周囲を微調整中',
+          result: null
+        };
+      }
+
+      if (stage === 'polish_mc') {
+        const cand = polishFinalists[polishCandIdx];
+        const sample = mcSamples[polishTrialIdx];
+        const r = runSingleTrial(cfg, cand, {
+          useNoise: true,
+          hardReset: false,
+          seed: sample.seed,
+          jx: sample.jx,
+          jw: sample.jw,
+          jz: sample.jz
+        });
+        completedSteps++;
+        if (r.win) polishWins++;
+        polishLiftSum += r.maxLift;
+        polishTrialIdx++;
+
+        const maxPossibleWins = polishWins + (coarseTrials - polishTrialIdx);
+        if (polishTrialIdx >= coarseTrials || maxPossibleWins < bestOverall.wins) {
+          if (polishTrialIdx >= coarseTrials) {
+            const evalCand = {
+              ...cand,
+              wins: polishWins,
+              liftSum: polishLiftSum,
+              avgLift: polishLiftSum / coarseTrials
+            };
+            if (isBetterEval(evalCand, bestOverall)) {
+              bestOverall = evalCand;
+            }
+          }
+          polishCandIdx++;
+          polishTrialIdx = 0;
+          polishWins = 0;
+          polishLiftSum = 0;
+        }
+
+        if (polishCandIdx >= polishFinalists.length) {
+          if (refineExtra <= 0) {
+            return finishWith(buildFinalPlan(bestOverall, bestOverall.wins, coarseTrials));
+          }
+          stage = 'mc_refine';
+          refineIdx = 0;
+        }
+
+        const remainPolish = (polishFinalists.length - polishCandIdx) * coarseTrials - polishTrialIdx;
+        return {
+          done: false,
+          progress: completedSteps,
+          total: completedSteps + Math.max(0, remainPolish) + refineExtra,
+          stageLabel: '微調整候補を比較中',
+          result: null
+        };
+      }
+
+      // Stage Final: 最良1候補のみ追加試行で20試行MCの統計精度を確定
       const sample = mcSamples[coarseTrials + refineIdx];
-      const r = runSingleTrial(cfg, bestCand, {
+      const r = runSingleTrial(cfg, bestOverall, {
         useNoise: true,
         hardReset: false,
         seed: sample.seed,
@@ -595,12 +840,12 @@ export function createDemoPlannerJob(S, options = {}) {
         jz: sample.jz
       });
       completedSteps++;
-      if (r.win) bestCand.wins++;
-      bestCand.liftSum += r.maxLift;
+      if (r.win) bestOverall.wins++;
+      bestOverall.liftSum += r.maxLift;
       refineIdx++;
 
       if (refineIdx >= refineExtra) {
-        return finishWith(buildFinalPlan(bestCand, bestCand.wins, mcTrials));
+        return finishWith(buildFinalPlan(bestOverall, bestOverall.wins, mcTrials));
       }
 
       return {
