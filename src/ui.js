@@ -1,7 +1,7 @@
-// DOM参照・HUD更新・操作イベント配線 v4.8（3戦術自動探索デモ・攻略レシピ表示・スマホ長押し誤爆防止）
+// DOM参照・HUD更新・操作イベント配線 v5.0（状態管理バグ解消・実戦相対レシピ・手動ズレ計測・揺れ/傾き設定）
 
 import './ui-polish.css';
-import { PHASE_JP, L_CHAIN, R, safeAcos, qRot } from './constants.js';
+import { APP_VERSION, PHASE_JP, L_CHAIN, R, safeAcos, qRot } from './constants.js';
 import {
   resetPhysics,
   setMouthScale,
@@ -40,6 +40,7 @@ export function getDomRefs() {
     diagPill: document.getElementById('diagPill'),
     btnCol: document.getElementById('btnCol'),
     btnDiag: document.getElementById('btnDiag'),
+    btnTargetGuide: document.getElementById('btnTargetGuide'),
     btnSlow: document.getElementById('btnSlow'),
     btnDrawer: document.getElementById('btnDrawer'),
     btnCloseDrawer: document.getElementById('btnCloseDrawer'),
@@ -65,6 +66,10 @@ export function getDomRefs() {
     slDelay: document.getElementById('slDelay'), valDelay: document.getElementById('valDelay'),
     slFric: document.getElementById('slFric'), valFric: document.getElementById('valFric'),
     slMouth: document.getElementById('slMouth'), valMouth: document.getElementById('valMouth'),
+    slLinDamp: document.getElementById('slLinDamp'), valLinDamp: document.getElementById('valLinDamp'),
+    slAngDamp: document.getElementById('slAngDamp'), valAngDamp: document.getElementById('valAngDamp'),
+    slPlateTiltK: document.getElementById('slPlateTiltK'), valPlateTiltK: document.getElementById('valPlateTiltK'),
+    slHookRest: document.getElementById('slHookRest'), valHookRest: document.getElementById('valHookRest'),
     slNResid: document.getElementById('slNResid'), valNResid: document.getElementById('valNResid'),
     slNJitter: document.getElementById('slNJitter'), valNJitter: document.getElementById('valNJitter'),
     slNVib: document.getElementById('slNVib'), valNVib: document.getElementById('valNVib'),
@@ -95,6 +100,21 @@ function formatSigned(v) {
   return (v >= 0 ? '+' : '') + v.toFixed(1);
 }
 
+function formatRelX(x) {
+  if (Math.abs(x) < 0.25) return 'フック真上';
+  return x > 0 ? `フック右 ${x.toFixed(1)}cm` : `フック左 ${Math.abs(x).toFixed(1)}cm`;
+}
+
+function formatRelZ(z) {
+  if (Math.abs(z) < 0.25) return 'フック真横';
+  return z > 0 ? `フック手前 ${z.toFixed(1)}cm` : `フック奥 ${Math.abs(z).toFixed(1)}cm`;
+}
+
+function formatHalfLife(linDamp) {
+  const hl = Math.log(2) / Math.max(0.01, linDamp * 0.5);
+  return `${linDamp.toFixed(2)} (半減~${hl.toFixed(1)}s)`;
+}
+
 function ensureRecipeBanner(stageWrap) {
   if (!stageWrap) return null;
   let banner = document.getElementById('recipeBanner');
@@ -106,6 +126,7 @@ function ensureRecipeBanner(stageWrap) {
       '<div class="recipe-body">' +
         '<div class="recipe-head"></div>' +
         '<div class="recipe-sub"></div>' +
+        '<div class="recipe-diff" id="recipeDiff"></div>' +
       '</div>' +
       '<button type="button" id="btnCloseRecipe" aria-label="攻略レシピを閉じる">×</button>';
     stageWrap.appendChild(banner);
@@ -114,11 +135,84 @@ function ensureRecipeBanner(stageWrap) {
     root: banner,
     head: banner.querySelector('.recipe-head'),
     sub: banner.querySelector('.recipe-sub'),
+    diff: banner.querySelector('#recipeDiff'),
     closeBtn: banner.querySelector('#btnCloseRecipe')
   };
 }
 
+function updateBannerOffset(stageWrap, guidePill, recipeRoot) {
+  if (!stageWrap) return;
+  let h = 0;
+  if (recipeRoot && recipeRoot.classList.contains('is-visible')) {
+    h = Math.ceil(recipeRoot.getBoundingClientRect().height);
+  } else if (guidePill && !guidePill.classList.contains('is-hidden')) {
+    h = Math.ceil(guidePill.getBoundingClientRect().height);
+  }
+  stageWrap.style.setProperty('--top-banner-h', `${h}px`);
+}
+
+function trackManualPractice(S) {
+  const rec = S._manualRec;
+  if (!rec) return;
+
+  const now = performance.now();
+  const dtRaw = rec.lastTs ? Math.min(0.05, Math.max(0, (now - rec.lastTs) / 1000)) : 0;
+  rec.lastTs = now;
+  const simDt = dtRaw * (S._uiState && S._uiState.slowMo ? 0.3 : 1.0);
+
+  const prev = rec.prevPhase;
+  const cur = S.phase;
+
+  if (S.demo || S._planningDemo) {
+    rec.isManual = false;
+    rec.shown = false;
+    rec.prevPhase = cur;
+    return;
+  }
+
+  if (cur === 'IDLE') {
+    rec.isManual = false;
+    rec.shown = false;
+    rec.xStop = null;
+    rec.waitSec = 0;
+    rec.zStop = null;
+  } else if (cur === 'MOVE_X') {
+    rec.isManual = true;
+    rec.shown = false;
+    rec.xStop = null;
+    rec.waitSec = 0;
+    rec.zStop = null;
+  } else if (cur === 'WAIT_Z' && rec.isManual) {
+    if (prev === 'MOVE_X') rec.xStop = S.hx;
+    rec.waitSec += simDt;
+  } else if (cur === 'MOVE_Z' && rec.isManual) {
+    if (prev === 'MOVE_X') {
+      rec.xStop = S.hx;
+      rec.waitSec = 0;
+    }
+  } else if ((cur === 'LAG' || cur === 'DOWN') && prev === 'MOVE_Z' && rec.isManual) {
+    rec.zStop = S.hz;
+  } else if (cur === 'RESULT' && rec.isManual && !rec.shown) {
+    rec.shown = true;
+    const plan = S._activePlan;
+    const diffEl = document.getElementById('recipeDiff');
+    if (diffEl && plan && plan.found && rec.xStop !== null && rec.zStop !== null) {
+      const dx = rec.xStop - plan.targetX;
+      const dw = rec.waitSec - plan.waitDur;
+      const dz = rec.zStop - plan.targetZ;
+      diffEl.textContent =
+        `前回ズレ: 横 ${formatSigned(dx)}cm / 待ち ${dw >= 0 ? '+' : ''}${dw.toFixed(2)}s / 奥 ${formatSigned(dz)}cm`;
+      diffEl.classList.add('is-visible');
+      if (S._syncBannerOffset) S._syncBannerOffset();
+    }
+  }
+
+  rec.prevPhase = cur;
+}
+
 export function updateHUD(el, S, fpsVal) {
+  trackManualPractice(S);
+
   const dx = S.px;
   const dz = S.pz;
   const gap = getRingHookClearance(S);
@@ -127,6 +221,7 @@ export function updateHUD(el, S, fpsVal) {
   const tiltDeg = Math.round(90 - safeAcos(Math.abs(_hudVec[1])) * 180 / Math.PI);
   qRot(1, 0, 0, S.qx, S.qy, S.qz, S.qw, _hudVec);
   const yawDeg = Math.round(Math.atan2(-_hudVec[2], _hudVec[0]) * 180 / Math.PI);
+  const plateTiltDeg = Math.round(Math.hypot(S.plateTiltX || 0, S.plateTiltZ || 0) * 180 / Math.PI);
 
   if (el.hudPhase) {
     el.hudPhase.textContent = S.phase === 'RESULT'
@@ -147,8 +242,8 @@ export function updateHUD(el, S, fpsVal) {
       el.hudSwing.className = 'swing-ind right';
     }
   }
-  if (el.hudDx) el.hudDx.textContent = (dx >= 0 ? '+' : '') + dx.toFixed(1);
-  if (el.hudDz) el.hudDz.textContent = (dz >= 0 ? '+' : '') + dz.toFixed(1);
+  if (el.hudDx) el.hudDx.textContent = formatSigned(dx);
+  if (el.hudDz) el.hudDz.textContent = formatSigned(dz);
   if (el.hudGap) el.hudGap.textContent = gap.toFixed(1);
 
   const locked = !!S.demo || !!S._planningDemo;
@@ -164,7 +259,7 @@ export function updateHUD(el, S, fpsVal) {
     }
   }
   if (el.diagPill) {
-    el.diagPill.textContent = `構成OK | ΔX:${dx.toFixed(1)} ΔZ:${dz.toFixed(1)} 高:${gap.toFixed(1)} | 傾きα:${tiltDeg}° 回転ψ:${yawDeg}° | リフト:${S.plateLift.toFixed(1)}cm | 接触:${S.contacts} | FPS:${fpsVal}`;
+    el.diagPill.textContent = `${APP_VERSION} | ΔX:${dx.toFixed(1)} ΔZ:${dz.toFixed(1)} 高:${gap.toFixed(1)} | 傾きα:${tiltDeg}° 回転ψ:${yawDeg}° | 板リフト:${S.plateLift.toFixed(1)}cm(${plateTiltDeg}°) | 接触:${S.contacts} | FPS:${fpsVal}`;
   }
 }
 
@@ -174,10 +269,38 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   const recipe = ensureRecipeBanner(el.stageWrap);
   let lastPinchDist = 0;
   let showDiag = false;
+  let showTargetGuide = true;
   let plannerRafId = 0;
   let activeJob = null;
 
+  S._uiState = uiState;
+  S._activePlan = null;
+  S._manualRec = {
+    prevPhase: S.phase,
+    isManual: false,
+    shown: false,
+    xStop: null,
+    waitSec: 0,
+    zStop: null,
+    lastTs: 0
+  };
+
   const defaultGoodBtnText = el.btnDemoGood ? el.btnDemoGood.textContent : '良い例デモ';
+
+  function syncBannerOffset() {
+    updateBannerOffset(el.stageWrap, el.guidePill, recipe ? recipe.root : null);
+  }
+  S._syncBannerOffset = syncBannerOffset;
+
+  function syncTargetGuideMesh() {
+    if (typeof renderApp.setTargetGuide !== 'function') return;
+    const plan = S._activePlan;
+    if (showTargetGuide && plan && plan.found) {
+      renderApp.setTargetGuide(true, plan.targetX, plan.targetZ);
+    } else {
+      renderApp.setTargetGuide(false);
+    }
+  }
 
   function syncCamDistReadout(d) {
     if (el.slCamDist) el.slCamDist.value = Math.round(d);
@@ -202,40 +325,62 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     if (el.hudMetrics) el.hudMetrics.classList.toggle('diag-hidden', !showDiag);
   }
 
+  function clearManualDiff() {
+    if (recipe && recipe.diff) {
+      recipe.diff.textContent = '';
+      recipe.diff.classList.remove('is-visible');
+      syncBannerOffset();
+    }
+  }
+
   function hideRecipe() {
     if (!recipe) return;
     recipe.root.className = '';
+    clearManualDiff();
+    S._activePlan = null;
+    syncTargetGuideMesh();
+    syncBannerOffset();
   }
 
   function showRecipeLoading(progress, total, stageLabel) {
     if (!recipe) return;
     if (el.guidePill) el.guidePill.classList.add('is-hidden');
+    clearManualDiff();
     recipe.root.className = 'is-visible is-loading';
     recipe.head.textContent = `最適ルート探索中… (${progress}/${total})`;
     recipe.sub.textContent = `${stageLabel}（もう一度押すと中止）`;
+    syncBannerOffset();
   }
 
   function showRecipeResult(plan) {
     if (!recipe) return;
     if (el.guidePill) el.guidePill.classList.add('is-hidden');
+    clearManualDiff();
+    S._activePlan = plan;
+    syncTargetGuideMesh();
+
     if (!plan.found) {
       recipe.root.className = 'is-visible tier-low';
-      recipe.head.textContent = '獲得ルートなし（推定勝率 0%・撤退推奨）';
-      recipe.sub.textContent = `角度 ${S.targetAngleDeg}° / 開口 ${S.mouthScale.toFixed(2)}x では安定解が見つかりませんでした`;
+      recipe.head.textContent = `獲得ルートなし（0/${plan.trials}勝・撤退推奨）`;
+      recipe.sub.textContent = `角度 ${S.targetAngleDeg}° / 開口 ${S.mouthScale.toFixed(2)}x / 減衰 ${S.linDampRate.toFixed(2)} では安定解が見つかりませんでした`;
+      syncBannerOffset();
       return;
     }
 
     const tier = plan.winRate >= 60 ? 'tier-high' : (plan.winRate >= 30 ? 'tier-mid' : 'tier-low');
     const warn = plan.winRate < 30 ? ' ⚠撤退圏' : '';
-    const waitTxt = plan.waitDur <= 0.01 ? '即②' : `待ち ${plan.waitDur.toFixed(2)}s`;
+    const noiseNote = (S.nJitter > 0 || S.nVib > 0 || S.nTwist > 0) ? '・実戦ブレ込み再生' : '';
 
     recipe.root.className = `is-visible ${tier}`;
-    recipe.head.textContent = `最適解 [${plan.zone}] 推定勝率 ${plan.winRate}%${warn}`;
+    recipe.head.textContent =
+      `[${plan.zone}] ${plan.wins}/${plan.trials}勝 (${plan.winRate}% / 95%圏 ${plan.ciLow}〜${plan.ciHigh}%)${warn}`;
     recipe.sub.textContent =
-      `①横 ${plan.tMoveX.toFixed(2)}s (X:${formatSigned(plan.targetX)}) → ${waitTxt} → ②奥 ${plan.tMoveZ.toFixed(2)}s (Z:${formatSigned(plan.targetZ)})`;
+      `①横: ${formatRelX(plan.targetX)} → ${plan.phaseLabel} → ②奥: ${formatRelZ(plan.targetZ)} [目安 ${plan.tMoveX.toFixed(2)}s/${plan.tMoveZ.toFixed(2)}s${noiseNote}]`;
+    syncBannerOffset();
   }
 
   function cancelPlanner(clearBanner = false) {
+    const wasPlanning = !!activeJob || !!S._planningDemo;
     if (plannerRafId) {
       cancelAnimationFrame(plannerRafId);
       plannerRafId = 0;
@@ -243,11 +388,16 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     activeJob = null;
     S._planningDemo = false;
     if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
-    if (clearBanner) hideRecipe();
+    // 探索中に中断/リセットされた場合は必ずローディングバナーも閉じる（固着バグ防止）
+    if (clearBanner || wasPlanning) hideRecipe();
   }
 
   function onConfigChanged() {
     cancelPlanner(true);
+    if (S.demo) {
+      S.demo = null;
+      resetPhysics(S, true);
+    }
   }
 
   function playPlannedGoodDemo(plan) {
@@ -280,26 +430,30 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     if (el.btnDemoGood) el.btnDemoGood.textContent = '探索中…';
     const job = createDemoPlannerJob(S);
     activeJob = job;
-    showRecipeLoading(0, 20, '3戦術ゾーン走査中');
+    showRecipeLoading(0, 44, '3戦術ゾーン走査中');
 
     const tick = () => {
       if (activeJob !== job) return;
-      const tStart = performance.now();
-      let st;
-      // 1フレームあたり12ms以内で進めて描画フリーズを防ぐ
-      do {
-        st = job.step();
-      } while (!st.done && (performance.now() - tStart) < 12);
+      try {
+        const tStart = performance.now();
+        let st;
+        do {
+          st = job.step();
+        } while (!st.done && (performance.now() - tStart) < 12);
 
-      if (!st.done) {
-        showRecipeLoading(st.progress, st.total, st.stageLabel);
-        plannerRafId = requestAnimationFrame(tick);
-      } else {
-        plannerRafId = 0;
-        activeJob = null;
-        S._planningDemo = false;
-        if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
-        playPlannedGoodDemo(st.result);
+        if (!st.done) {
+          showRecipeLoading(st.progress, st.total, st.stageLabel);
+          plannerRafId = requestAnimationFrame(tick);
+        } else {
+          plannerRafId = 0;
+          activeJob = null;
+          S._planningDemo = false;
+          if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
+          playPlannedGoodDemo(st.result);
+        }
+      } catch (err) {
+        cancelPlanner(true);
+        throw err;
       }
     };
 
@@ -308,23 +462,47 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
   function releaseAllHolds() {
     holdReleasers.forEach(fn => fn());
+    pointers.clear();
+    lastPinchDist = 0;
     if (S.demo || S._planningDemo) return;
     if (S.phase === 'MOVE_X') stopMoveX(S);
     if (S.phase === 'MOVE_Z') stopMoveZ(S);
   }
 
+  function performManualReset() {
+    cancelPlanner(false);
+    clearManualDiff();
+    resetPhysics(S, false);
+  }
+
+  // 初期ラベル同期
   if (el.valTargetAngle) el.valTargetAngle.textContent = formatTargetAngleLabel(S.targetAngleDeg);
   if (el.valPauseSec) el.valPauseSec.textContent = `${S.pauseSec.toFixed(2)} s`;
+  if (el.valLinDamp) el.valLinDamp.textContent = formatHalfLife(S.linDampRate);
+  if (el.valAngDamp) el.valAngDamp.textContent = S.angDampRate.toFixed(2);
+  if (el.valPlateTiltK) el.valPlateTiltK.textContent = `${Math.round(S.plateTiltK)}`;
+  if (el.valHookRest) el.valHookRest.textContent = S.hookRestitution.toFixed(2);
+  if (el.btnTargetGuide) el.btnTargetGuide.classList.toggle('active', showTargetGuide);
   syncFloatPresetButtons(S.targetAngleDeg);
   applyDiagVisibility(false);
 
   preventTouchInterruptions(el.canvas);
   preventTouchInterruptions(el.arcadeBar);
 
-  if (typeof ResizeObserver !== 'undefined' && el.stageWrap) {
-    new ResizeObserver(() => renderApp.resize()).observe(el.stageWrap);
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      renderApp.resize();
+      syncBannerOffset();
+    });
+    if (el.stageWrap) ro.observe(el.stageWrap);
+    if (el.guidePill) ro.observe(el.guidePill);
+    if (recipe && recipe.root) ro.observe(recipe.root);
   }
-  window.addEventListener('resize', () => renderApp.resize());
+  window.addEventListener('resize', () => {
+    renderApp.resize();
+    syncBannerOffset();
+  });
+  requestAnimationFrame(syncBannerOffset);
 
   if (recipe && recipe.closeBtn) {
     recipe.closeBtn.addEventListener('click', () => {
@@ -335,6 +513,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   if (el.btnCloseGuide && el.guidePill) {
     el.btnCloseGuide.addEventListener('click', () => {
       el.guidePill.classList.add('is-hidden');
+      syncBannerOffset();
     });
   }
   if (el.btnShowGuide && el.guidePill) {
@@ -342,6 +521,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
       cancelPlanner(true);
       el.guidePill.classList.remove('is-hidden');
       if (el.drawer) el.drawer.classList.remove('open');
+      syncBannerOffset();
     });
   }
 
@@ -351,7 +531,10 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
       const expanded = !collapsed;
       el.btnCamToggle.setAttribute('aria-expanded', String(expanded));
       el.btnCamToggle.textContent = expanded ? '視点カメラ ▴' : '視点カメラ ▾';
-      requestAnimationFrame(() => renderApp.resize());
+      requestAnimationFrame(() => {
+        renderApp.resize();
+        syncBannerOffset();
+      });
     });
   }
 
@@ -486,15 +669,19 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     () => { if (!S.demo && !S._planningDemo) stopMoveZ(S); }
   );
 
+  // Rキーはデモ中・探索中でも中断リセットできるようガード前に判定
   window.addEventListener('keydown', (e) => {
-    if (e.repeat || S.demo || S._planningDemo || isEditableTarget(e.target)) return;
+    if (e.repeat || isEditableTarget(e.target)) return;
+    if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      performManualReset();
+      return;
+    }
+    if (S.demo || S._planningDemo) return;
     if (e.key === '1' || e.key === 'ArrowRight') {
       if (S.phase === 'IDLE') { e.preventDefault(); startMoveX(S); }
     } else if (e.key === '2' || e.key === 'ArrowUp') {
       if (S.phase === 'WAIT_Z') { e.preventDefault(); startMoveZ(S); }
-    } else if (e.key === 'r' || e.key === 'R') {
-      cancelPlanner(false);
-      resetPhysics(S, false);
     }
   });
 
@@ -510,16 +697,10 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   });
 
   if (el.btnReset) {
-    el.btnReset.addEventListener('click', () => {
-      // 探索中なら中断。レシピ表示は手動練習用に残す
-      cancelPlanner(false);
-      resetPhysics(S, false);
-    });
+    el.btnReset.addEventListener('click', performManualReset);
   }
   if (el.btnDemoGood) {
-    el.btnDemoGood.addEventListener('click', () => {
-      startAdaptiveGoodDemo();
-    });
+    el.btnDemoGood.addEventListener('click', startAdaptiveGoodDemo);
   }
   if (el.btnDemoBad) {
     el.btnDemoBad.addEventListener('click', () => {
@@ -539,6 +720,13 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   if (el.btnDiag) {
     el.btnDiag.addEventListener('click', () => {
       applyDiagVisibility(!showDiag);
+    });
+  }
+  if (el.btnTargetGuide) {
+    el.btnTargetGuide.addEventListener('click', () => {
+      showTargetGuide = !showTargetGuide;
+      el.btnTargetGuide.classList.toggle('active', showTargetGuide);
+      syncTargetGuideMesh();
     });
   }
   if (el.btnSlow) {
@@ -656,6 +844,37 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
       setMouthScale(S, parseFloat(el.slMouth.value));
       if (el.valMouth) el.valMouth.textContent = `${S.mouthScale.toFixed(2)}x`;
       renderApp.rebuildHookMesh(S.hookPts);
+    });
+  }
+
+  // v5.0 揺れ・傾きやすさ・反発スライダー
+  if (el.slLinDamp) {
+    el.slLinDamp.addEventListener('input', () => {
+      onConfigChanged();
+      S.linDampRate = parseFloat(el.slLinDamp.value);
+      if (el.valLinDamp) el.valLinDamp.textContent = formatHalfLife(S.linDampRate);
+    });
+  }
+  if (el.slAngDamp) {
+    el.slAngDamp.addEventListener('input', () => {
+      onConfigChanged();
+      S.angDampRate = parseFloat(el.slAngDamp.value);
+      if (el.valAngDamp) el.valAngDamp.textContent = S.angDampRate.toFixed(2);
+    });
+  }
+  if (el.slPlateTiltK) {
+    el.slPlateTiltK.addEventListener('input', () => {
+      onConfigChanged();
+      S.plateTiltK = parseFloat(el.slPlateTiltK.value);
+      if (el.valPlateTiltK) el.valPlateTiltK.textContent = `${Math.round(S.plateTiltK)}`;
+    });
+  }
+  if (el.slHookRest) {
+    el.slHookRest.addEventListener('input', () => {
+      onConfigChanged();
+      S.hookRestitution = parseFloat(el.slHookRest.value);
+      S.plateRestitution = Number((S.hookRestitution * 0.7).toFixed(2));
+      if (el.valHookRest) el.valHookRest.textContent = S.hookRestitution.toFixed(2);
     });
   }
 

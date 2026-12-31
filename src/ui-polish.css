@@ -1,4 +1,4 @@
-/* v4.8 UI改善・スマホ長押し保護・縦画面最適化・攻略レシピバナー */
+/* v5.0 UI改善・スマホ長押し保護・縦画面動的バナー対応・攻略レシピ＆誤差フィードバック */
 
 body #diagPill.diag-hidden,
 body #hudMetrics.diag-hidden,
@@ -75,10 +75,10 @@ body #guidePill.is-hidden {
   display: none;
   align-items: center;
   gap: 10px;
-  max-width: min(520px, calc(100% - 20px));
+  max-width: min(620px, calc(100% - 20px));
   padding: 7px 10px 7px 14px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.92);
   border: 1.5px solid rgba(148, 163, 184, 0.45);
   color: #f8fafc;
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.32);
@@ -146,6 +146,21 @@ body #guidePill.is-hidden {
   font-variant-numeric: tabular-nums;
 }
 
+#recipeBanner .recipe-diff {
+  display: none;
+  margin-top: 2px;
+  padding-top: 2px;
+  border-top: 1px solid rgba(148, 163, 184, 0.3);
+  font-size: 11px;
+  font-weight: 700;
+  color: #38bdf8;
+  font-variant-numeric: tabular-nums;
+}
+
+#recipeBanner .recipe-diff.is-visible {
+  display: block;
+}
+
 /* スマホ用カメラトグル（PCでは非表示） */
 #camToggleBar {
   display: none;
@@ -201,17 +216,14 @@ body #guidePill.is-hidden {
   #recipeBanner .recipe-sub {
     font-size: 10.5px;
   }
-
-  /* ガイド表示中のみ左上HUD・右上PiPを下げて重なりを回避 */
-  #stageWrap:has(#guidePill:not(.is-hidden)) #hudOverlay,
-  #stageWrap:has(#guidePill:not(.is-hidden)) #pipWrap {
-    top: 40px;
+  #recipeBanner .recipe-diff {
+    font-size: 10px;
   }
 
-  /* 2行レシピ表示中はさらに少し下げる */
-  #stageWrap:has(#recipeBanner.is-visible) #hudOverlay,
-  #stageWrap:has(#recipeBanner.is-visible) #pipWrap {
-    top: 58px;
+  /* ResizeObserver で計測したバナー実高さに連動してHUD/PiPを自動オフセット（:has不要・折り返し対応） */
+  #stageWrap #hudOverlay,
+  #stageWrap #pipWrap {
+    top: calc(var(--top-banner-h, 0px) + 12px);
   }
 
   #pipControls {

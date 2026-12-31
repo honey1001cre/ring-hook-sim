@@ -2,8 +2,8 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>フック設定（リングフック）3D剛体物理シミュレーター v4.7</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>フック設定（リングフック）3D剛体物理シミュレーター v5.0</title>
 </head>
 <body>
 
@@ -20,7 +20,7 @@
   <!-- 上部スリムヘッダー -->
   <header id="topHeader">
     <div class="hdr-title">
-      <span class="ver-badge">v4.7</span>
+      <span class="ver-badge">v5.0</span>
       <span class="hdr-title-pc">フック設定 3Dシミュレーター</span>
       <span class="hdr-title-sp">フック設定 3D</span>
     </div>
@@ -36,8 +36,8 @@
 
     <!-- 初見向け1行ルールガイド（×で非表示可） -->
     <div id="guidePill" role="note">
-      <span class="guide-pc">①横 → ②奥でフックに掛け、+4.5cm持ち上げて獲得！</span>
-      <span class="guide-sp">①横→②奥で+4.5cm獲得！</span>
+      <span class="guide-pc">①横 → ②奥でフックに掛け、+4.5cmを安定保持して獲得！</span>
+      <span class="guide-sp">①横→②奥で+4.5cm保持獲得！</span>
       <button type="button" id="btnCloseGuide" aria-label="操作ガイドを閉じる">×</button>
     </div>
 
@@ -72,7 +72,7 @@
     <div id="resultBadge"></div>
 
     <!-- 左下コンパクト診断ピル（デフォルト非表示・設定からON可） -->
-    <div id="diagPill" class="diag-hidden">構成OK | ΔX:-22.0 ΔZ:+20.0 高:14.7 | 傾きα:90° 回転ψ:0° | リフト:0.0cm | 接触:0 | FPS:60</div>
+    <div id="diagPill" class="diag-hidden">v5.0 | ΔX:-22.0 ΔZ:+20.0 高:14.7 | 傾きα:90° 回転ψ:0° | 板リフト:0.0cm(0°) | 接触:0 | FPS:60</div>
   </div>
 
   <!-- スマホ縦画面用のカメラ折りたたみトグル -->
@@ -116,7 +116,7 @@
   <!-- 折りたたみ設定ドロワー -->
   <aside id="drawer">
     <div class="drawer-head">
-      <span>台・距離・ブレ設定 (v4.7)</span>
+      <span>台・距離・物理設定 (v5.0)</span>
       <button type="button" class="chip-btn" id="btnCloseDrawer">閉じる</button>
     </div>
     <div class="drawer-body">
@@ -143,7 +143,7 @@
       <div class="sec-title">台・下降・フック設定</div>
       <div class="sl-lbl"><span>上部浮き幅プリセット（下降の深さ）</span></div>
       <div class="preset-row">
-        <button type="button" class="d-btn active" data-float="6">約1.5cm<br><small>現在 (6°)</small></button>
+        <button type="button" class="d-btn active" data-float="6">約1.5cm<br><small>標準 (6°)</small></button>
         <button type="button" class="d-btn" data-float="10">約2.2cm<br><small>中間 (10°)</small></button>
         <button type="button" class="d-btn" data-float="15">約3.0cm<br><small>浅め (15°)</small></button>
       </div>
@@ -172,6 +172,24 @@
         <input id="slMouth" type="range" min="0.8" max="1.5" step="0.05" value="1.0" />
       </div>
 
+      <div class="sec-title">実機挙動チューニング（揺れ・傾き・反発）</div>
+      <div class="sl-row">
+        <div class="sl-lbl"><span>振り子減衰（揺れの収まり）</span><span class="sl-val" id="valLinDamp">0.34 (半減~4.1s)</span></div>
+        <input id="slLinDamp" type="range" min="0.10" max="0.70" step="0.02" value="0.34" />
+      </div>
+      <div class="sl-row">
+        <div class="sl-lbl"><span>リング回転減衰（倒れにくさ）</span><span class="sl-val" id="valAngDamp">0.62</span></div>
+        <input id="slAngDamp" type="range" min="0.20" max="1.20" step="0.02" value="0.62" />
+      </div>
+      <div class="sl-row">
+        <div class="sl-lbl"><span>板の傾きにくさ（景品剛性）</span><span class="sl-val" id="valPlateTiltK">28</span></div>
+        <input id="slPlateTiltK" type="range" min="12" max="120" step="2" value="28" />
+      </div>
+      <div class="sl-row">
+        <div class="sl-lbl"><span>金属反発係数（弾かれやすさ）</span><span class="sl-val" id="valHookRest">0.26</span></div>
+        <input id="slHookRest" type="range" min="0" max="0.50" step="0.02" value="0.26" />
+      </div>
+
       <div class="sec-title">揺れのブレ（外乱ノイズ）</div>
       <div class="preset-row">
         <button type="button" class="d-btn" data-noise="ideal">理想 0%</button>
@@ -197,15 +215,16 @@
 
       <div class="sec-title">表示・検証オプション</div>
       <div class="preset-row">
-        <button type="button" class="d-btn" id="btnCol">コライダー表示</button>
-        <button type="button" class="d-btn" id="btnDiag">詳細数値・診断</button>
+        <button type="button" class="d-btn" id="btnCol">コライダー</button>
+        <button type="button" class="d-btn" id="btnDiag">詳細数値</button>
+        <button type="button" class="d-btn active" id="btnTargetGuide">目標ガイド</button>
         <button type="button" class="d-btn" id="btnShowGuide">ガイド再表示</button>
       </div>
 
       <div class="note-box">
-        <b>3D物理仕様と近似の限界 (v4.7)：</b><br>
+        <b>3D物理仕様と近似の限界 (v5.0)：</b><br>
         ・<b>実機寸法：</b>Oリング直径 10 cm・<b>線径 5.0 mm</b>（半径 2.5 mm）、真鍮フック線径 4.4 mm・高さ 2.8 cm。<br>
-        ・<b>厳密計算：</b>固定480Hz・4反復の6-DOF XPBD剛体物理。片側チェーン拘束、低空気抵抗の自然振り子、32点リング対プレート＋筐体底面、24分割リングカプセル対7分割 <code>HOOK_PTS</code> フックカプセルの3D線分最短距離衝突、速度レベルクーロン摩擦、実プレート質量リフト（<code>plateLift &ge; 4.5cm</code>で獲得）を計算。<br>
+        ・<b>厳密計算：</b>固定480Hz・4反復の6-DOF XPBD剛体物理。片側チェーン拘束、実機相当の振り子・回転減衰、32点リング対3-DOF傾きプレートOBB＋筐体底面、24分割リングカプセル対7分割フックカプセル最短距離衝突、速度レベル反発＋クーロン摩擦、連続0.25秒保持リフト判定（<code>+4.5cm</code>）を計算。<br>
         ・<b>近似部分：</b>22粒ボールチェーンは1コマずつの剛体衝突ではなく片側拘束＋たるみ表現、鎖による回転は低剛性ねじりバネ＋加減速/斜め揺れカップリング＋確率外乱による近似です。
       </div>
     </div>

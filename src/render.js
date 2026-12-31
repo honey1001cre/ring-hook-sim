@@ -1,4 +1,4 @@
-// Three.js r128 シーン構築・Scissor PiP・カスタムオービットカメラ (v4.6)
+// Three.js r128 シーン構築・Scissor PiP・カスタムオービットカメラ (v5.0・プレート3-DOF傾き同期)
 
 import * as THREE from 'three';
 import {
@@ -43,10 +43,8 @@ export function createRenderApp(canvas, stageWrap, S) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xe4ecf5);
-  // カメラ距離上限 180cm でもプレート・フックが白く霞まないFog範囲
   scene.fog = new THREE.Fog(0xe4ecf5, 190, 380);
 
-  // 明るいアーケード筐体ライティング
   scene.add(new THREE.HemisphereLight(0xffffff, 0x9fb3c8, 0.95));
   const key = new THREE.DirectionalLight(0xffffff, 0.85);
   key.position.set(28, 65, 42);
@@ -81,8 +79,9 @@ export function createRenderApp(canvas, stageWrap, S) {
     scene.add(bar);
   });
 
-  // 動的プレートグループ（36 x 28 cm）
+  // 動的プレートグループ（36 x 28 cm・3-DOF傾きは物理と同じXYZ順）
   const plateGroup = new THREE.Group();
+  plateGroup.rotation.order = 'XYZ';
   scene.add(plateGroup);
 
   const plateMesh = new THREE.Mesh(
@@ -99,7 +98,6 @@ export function createRenderApp(canvas, stageWrap, S) {
   plateEdge.position.set(0, -PLATE_H * 0.5, 0);
   plateGroup.add(plateEdge);
 
-  // プレート上の基準十字線
   const crossPts = [
     new THREE.Vector3(-PLATE_W * 0.46, 0.03, 0), new THREE.Vector3(PLATE_W * 0.46, 0.03, 0),
     new THREE.Vector3(0, 0.03, -PLATE_D * 0.46), new THREE.Vector3(0, 0.03, PLATE_D * 0.46)
@@ -109,7 +107,6 @@ export function createRenderApp(canvas, stageWrap, S) {
     new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.65 })
   ));
 
-  // 口 ← / → 背 の床マーキング
   const lblL = new THREE.Mesh(
     new THREE.PlaneGeometry(6.5, 2.2),
     new THREE.MeshBasicMaterial({ map: makeFloorLabelTexture('口 ←', '#0284c7'), transparent: true })
@@ -126,7 +123,6 @@ export function createRenderApp(canvas, stageWrap, S) {
   lblR.position.set(5.6, 0.05, 0);
   plateGroup.add(lblR);
 
-  // スチール座金リング
   const washer = new THREE.Mesh(
     new THREE.CylinderGeometry(1.05, 1.15, 0.16, 24),
     new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.35 })
@@ -134,7 +130,6 @@ export function createRenderApp(canvas, stageWrap, S) {
   washer.position.set(0, 0.08, 0);
   plateGroup.add(washer);
 
-  // 黄色いプラチェーン＆景品ボックス
   const yMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 });
   for (let i = 0; i < 6; i++) {
     const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.95, 8), yMat);
@@ -148,7 +143,7 @@ export function createRenderApp(canvas, stageWrap, S) {
   prize.position.set(0, -8.8, 0);
   plateGroup.add(prize);
 
-  // フック用マテリアルは1回だけ生成して再利用（リーク防止）
+  // フック用マテリアルは1回だけ生成して再利用
   const brassMat = new THREE.MeshStandardMaterial({
     color: 0xd9a120,
     metalness: 0.85,
@@ -223,7 +218,7 @@ export function createRenderApp(canvas, stageWrap, S) {
     chainBeads.push(b);
   }
 
-  // 銀色Oリング（線径 5.0mm）＋スリム回転マーカー（青：上下 / オレンジ：左右）
+  // 銀色Oリング（線径 5.0mm）＋スリム回転マーカー
   const ringGroup = new THREE.Group();
   scene.add(ringGroup);
   ringGroup.add(new THREE.Mesh(
@@ -259,7 +254,7 @@ export function createRenderApp(canvas, stageWrap, S) {
     ringColMeshes.push(s);
   }
 
-  // 接触点マーカー（フック接触＝赤 / 床接触＝オレンジ）
+  // 接触点マーカー
   const cGeo = new THREE.SphereGeometry(0.32, 8, 8);
   const cFloorMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
   const cHookMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
@@ -270,6 +265,17 @@ export function createRenderApp(canvas, stageWrap, S) {
     scene.add(m);
     contactMeshes.push(m);
   }
+
+  // 目標停止位置ガイドマーカー（任意表示・第3弾UIから連動）
+  const targetMarkerGroup = new THREE.Group();
+  targetMarkerGroup.visible = false;
+  const targetRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.7, 1.1, 24),
+    new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide, transparent: true, opacity: 0.75, depthWrite: false })
+  );
+  targetRing.rotation.x = -Math.PI / 2;
+  targetMarkerGroup.add(targetRing);
+  scene.add(targetMarkerGroup);
 
   // チェーン根元の真下レーザー垂線＆ドット
   const laserLine = new THREE.Line(
@@ -284,7 +290,6 @@ export function createRenderApp(canvas, stageWrap, S) {
   laserDot.rotation.x = -Math.PI / 2;
   scene.add(laserDot);
 
-  // カメラ設定
   const mainCam = new THREE.PerspectiveCamera(42, 16 / 9, 0.5, 480);
   const pipCam = new THREE.PerspectiveCamera(36, 4 / 3, 0.5, 240);
 
@@ -362,6 +367,13 @@ export function createRenderApp(canvas, stageWrap, S) {
     }
   }
 
+  function setTargetGuide(visible, x = 0, z = 0) {
+    targetMarkerGroup.visible = !!visible;
+    if (visible) {
+      targetMarkerGroup.position.set(x, 0.09, z);
+    }
+  }
+
   function setPipMode(mode) {
     cam.pipMode = mode;
   }
@@ -374,10 +386,11 @@ export function createRenderApp(canvas, stageWrap, S) {
     poleMesh.position.set(state.hx, state.hy + 3.2 + pLen * 0.5, state.hz);
 
     plateGroup.position.y = state.plateLift;
+    plateGroup.rotation.set(state.plateTiltX || 0, 0, state.plateTiltZ || 0);
+
     ringGroup.position.set(state.px, state.py, state.pz);
     ringGroup.quaternion.set(state.qx, state.qy, state.qz, state.qw);
 
-    // 22粒ボールチェーン（たるみカテナリー近似）
     qRot(0, R, 0, state.qx, state.qy, state.qz, state.qw, _pinVec);
     const ax = state.px + _pinVec[0];
     const ay = state.py + _pinVec[1];
@@ -395,14 +408,12 @@ export function createRenderApp(canvas, stageWrap, S) {
       chainBeads[i].position.set(bx, by, bz);
     }
 
-    // レーザー垂線＆ドット
     const lp = laserLine.geometry.attributes.position;
     lp.setXYZ(0, ax, ay, az);
-    lp.setXYZ(1, ax, state.plateLift + 0.06, az);
+    lp.setXYZ(1, ax, Math.max(0.06, state.plateLift + 0.06), az);
     lp.needsUpdate = true;
-    laserDot.position.set(ax, state.plateLift + 0.08, az);
+    laserDot.position.set(ax, Math.max(0.08, state.plateLift + 0.08), az);
 
-    // 接触点マーカー
     for (let i = 0; i < CONTACT_POOL_CAP; i++) {
       const m = contactMeshes[i];
       if (showColliders && i < state.contactPoolCount) {
@@ -414,7 +425,6 @@ export function createRenderApp(canvas, stageWrap, S) {
       }
     }
 
-    // メインカメラ追従
     if (cam.mode === 'auto') {
       const fx = state.px * 0.45;
       const fy = Math.max(6, state.py * 0.55 + 4);
@@ -432,7 +442,6 @@ export function createRenderApp(canvas, stageWrap, S) {
     mainCam.position.z += (goalZ - mainCam.position.z) * 0.14;
     mainCam.lookAt(cam.targetX, cam.targetY, cam.targetZ);
 
-    // PiPカメラ
     if (cam.pipMode !== 'off') {
       if (cam.pipMode === 'near') {
         pipCam.position.set(state.px, Math.max(4, state.py + 2), state.pz + 20);
@@ -491,6 +500,7 @@ export function createRenderApp(canvas, stageWrap, S) {
     setCamDist,
     orbitBy,
     setShowColliders,
+    setTargetGuide,
     setPipMode,
     rebuildHookMesh,
     renderFrame
