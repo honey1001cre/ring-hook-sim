@@ -1,13 +1,11 @@
-/* v4.7 UI改善・スマホ長押し保護・縦画面最適化オーバーレイ */
+/* v4.8 UI改善・スマホ長押し保護・縦画面最適化・攻略レシピバナー */
 
-/* 診断系・非表示ユーティリティ */
 body #diagPill.diag-hidden,
 body #hudMetrics.diag-hidden,
 body #guidePill.is-hidden {
   display: none !important;
 }
 
-/* ヘッダーのPC/スマホ出し分け */
 .hdr-title-sp {
   display: none;
 }
@@ -43,7 +41,8 @@ body #guidePill.is-hidden {
   display: none;
 }
 
-#btnCloseGuide {
+#btnCloseGuide,
+#btnCloseRecipe {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
@@ -61,8 +60,90 @@ body #guidePill.is-hidden {
   flex-shrink: 0;
 }
 
-#btnCloseGuide:hover {
+#btnCloseGuide:hover,
+#btnCloseRecipe:hover {
   background: rgba(255, 255, 255, 0.28);
+}
+
+/* 最適ルート・攻略レシピバナー */
+#recipeBanner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 13;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  max-width: min(520px, calc(100% - 20px));
+  padding: 7px 10px 7px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid rgba(148, 163, 184, 0.45);
+  color: #f8fafc;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#recipeBanner.is-visible {
+  display: inline-flex;
+}
+
+#recipeBanner.tier-high {
+  border-color: #22c55e;
+}
+
+#recipeBanner.tier-mid {
+  border-color: #f59e0b;
+}
+
+#recipeBanner.tier-low {
+  border-color: #ef4444;
+}
+
+#recipeBanner.is-loading {
+  border-color: #38bdf8;
+}
+
+#recipeBanner .recipe-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#recipeBanner .recipe-head {
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+#recipeBanner.tier-high .recipe-head {
+  color: #86efac;
+}
+
+#recipeBanner.tier-mid .recipe-head {
+  color: #fde68a;
+}
+
+#recipeBanner.tier-low .recipe-head {
+  color: #fca5a5;
+}
+
+#recipeBanner.is-loading .recipe-head {
+  color: #7dd3fc;
+}
+
+#recipeBanner .recipe-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
 
 /* スマホ用カメラトグル（PCでは非表示） */
@@ -107,13 +188,32 @@ body #guidePill.is-hidden {
     display: inline;
   }
 
+  #recipeBanner {
+    top: 6px;
+    width: calc(100% - 14px);
+    max-width: none;
+    padding: 6px 8px 6px 10px;
+    gap: 6px;
+  }
+  #recipeBanner .recipe-head {
+    font-size: 11.5px;
+  }
+  #recipeBanner .recipe-sub {
+    font-size: 10.5px;
+  }
+
   /* ガイド表示中のみ左上HUD・右上PiPを下げて重なりを回避 */
   #stageWrap:has(#guidePill:not(.is-hidden)) #hudOverlay,
   #stageWrap:has(#guidePill:not(.is-hidden)) #pipWrap {
     top: 40px;
   }
 
-  /* PiPボタンをコンパクト化 */
+  /* 2行レシピ表示中はさらに少し下げる */
+  #stageWrap:has(#recipeBanner.is-visible) #hudOverlay,
+  #stageWrap:has(#recipeBanner.is-visible) #pipWrap {
+    top: 58px;
+  }
+
   #pipControls {
     gap: 2px;
   }
@@ -122,7 +222,6 @@ body #guidePill.is-hidden {
     font-size: 10px;
   }
 
-  /* カメラバーを折りたたみ可能に */
   #camToggleBar {
     display: flex;
     justify-content: center;
@@ -146,7 +245,6 @@ body #guidePill.is-hidden {
     display: none !important;
   }
 
-  /* 下部操作ドックを親指押ししやすい2段グリッドへ */
   body #arcadeBar {
     display: grid !important;
     grid-template-columns: repeat(6, minmax(0, 1fr));

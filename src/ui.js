@@ -1,4 +1,4 @@
-// DOM参照・HUD更新・操作イベント配線 v4.7（初見ガイド・スマホ長押し誤爆防止・検証表示トグル対応）
+// DOM参照・HUD更新・操作イベント配線 v4.8（3戦術自動探索デモ・攻略レシピ表示・スマホ長押し誤爆防止）
 
 import './ui-polish.css';
 import { PHASE_JP, L_CHAIN, R, safeAcos, qRot } from './constants.js';
@@ -12,9 +12,10 @@ import {
   getRingHookClearance,
   getEstimatedTopFloatCm
 } from './physics.js';
+import { getCachedPlan, createDemoPlannerJob } from './demo-planner.js';
 
 const _hudVec = [0, 0, 0];
-const HOME_BASE_Y = L_CHAIN + 2 * R; // リング下端中心=0 となるヘッド基準高さ (30cm)
+const HOME_BASE_Y = L_CHAIN + 2 * R;
 
 export function getDomRefs() {
   return {
@@ -90,6 +91,33 @@ function formatTargetAngleLabel(deg) {
   return `${deg}° (約${estFloat.toFixed(1)}cm)`;
 }
 
+function formatSigned(v) {
+  return (v >= 0 ? '+' : '') + v.toFixed(1);
+}
+
+function ensureRecipeBanner(stageWrap) {
+  if (!stageWrap) return null;
+  let banner = document.getElementById('recipeBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'recipeBanner';
+    banner.setAttribute('role', 'status');
+    banner.innerHTML =
+      '<div class="recipe-body">' +
+        '<div class="recipe-head"></div>' +
+        '<div class="recipe-sub"></div>' +
+      '</div>' +
+      '<button type="button" id="btnCloseRecipe" aria-label="攻略レシピを閉じる">×</button>';
+    stageWrap.appendChild(banner);
+  }
+  return {
+    root: banner,
+    head: banner.querySelector('.recipe-head'),
+    sub: banner.querySelector('.recipe-sub'),
+    closeBtn: banner.querySelector('#btnCloseRecipe')
+  };
+}
+
 export function updateHUD(el, S, fpsVal) {
   const dx = S.px;
   const dz = S.pz;
@@ -123,8 +151,9 @@ export function updateHUD(el, S, fpsVal) {
   if (el.hudDz) el.hudDz.textContent = (dz >= 0 ? '+' : '') + dz.toFixed(1);
   if (el.hudGap) el.hudGap.textContent = gap.toFixed(1);
 
-  if (el.btnMoveX) el.btnMoveX.disabled = (S.phase !== 'IDLE' && S.phase !== 'MOVE_X') || !!S.demo;
-  if (el.btnMoveZ) el.btnMoveZ.disabled = (S.phase !== 'WAIT_Z' && S.phase !== 'MOVE_Z') || !!S.demo;
+  const locked = !!S.demo || !!S._planningDemo;
+  if (el.btnMoveX) el.btnMoveX.disabled = (S.phase !== 'IDLE' && S.phase !== 'MOVE_X') || locked;
+  if (el.btnMoveZ) el.btnMoveZ.disabled = (S.phase !== 'WAIT_Z' && S.phase !== 'MOVE_Z') || locked;
 
   if (el.resultBadge) {
     if (S.resultText) {
@@ -142,8 +171,13 @@ export function updateHUD(el, S, fpsVal) {
 export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   const pointers = new Map();
   const holdReleasers = [];
+  const recipe = ensureRecipeBanner(el.stageWrap);
   let lastPinchDist = 0;
   let showDiag = false;
+  let plannerRafId = 0;
+  let activeJob = null;
+
+  const defaultGoodBtnText = el.btnDemoGood ? el.btnDemoGood.textContent : '良い例デモ';
 
   function syncCamDistReadout(d) {
     if (el.slCamDist) el.slCamDist.value = Math.round(d);
@@ -168,9 +202,113 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     if (el.hudMetrics) el.hudMetrics.classList.toggle('diag-hidden', !showDiag);
   }
 
+  function hideRecipe() {
+    if (!recipe) return;
+    recipe.root.className = '';
+  }
+
+  function showRecipeLoading(progress, total, stageLabel) {
+    if (!recipe) return;
+    if (el.guidePill) el.guidePill.classList.add('is-hidden');
+    recipe.root.className = 'is-visible is-loading';
+    recipe.head.textContent = `最適ルート探索中… (${progress}/${total})`;
+    recipe.sub.textContent = `${stageLabel}（もう一度押すと中止）`;
+  }
+
+  function showRecipeResult(plan) {
+    if (!recipe) return;
+    if (el.guidePill) el.guidePill.classList.add('is-hidden');
+    if (!plan.found) {
+      recipe.root.className = 'is-visible tier-low';
+      recipe.head.textContent = '獲得ルートなし（推定勝率 0%・撤退推奨）';
+      recipe.sub.textContent = `角度 ${S.targetAngleDeg}° / 開口 ${S.mouthScale.toFixed(2)}x では安定解が見つかりませんでした`;
+      return;
+    }
+
+    const tier = plan.winRate >= 60 ? 'tier-high' : (plan.winRate >= 30 ? 'tier-mid' : 'tier-low');
+    const warn = plan.winRate < 30 ? ' ⚠撤退圏' : '';
+    const waitTxt = plan.waitDur <= 0.01 ? '即②' : `待ち ${plan.waitDur.toFixed(2)}s`;
+
+    recipe.root.className = `is-visible ${tier}`;
+    recipe.head.textContent = `最適解 [${plan.zone}] 推定勝率 ${plan.winRate}%${warn}`;
+    recipe.sub.textContent =
+      `①横 ${plan.tMoveX.toFixed(2)}s (X:${formatSigned(plan.targetX)}) → ${waitTxt} → ②奥 ${plan.tMoveZ.toFixed(2)}s (Z:${formatSigned(plan.targetZ)})`;
+  }
+
+  function cancelPlanner(clearBanner = false) {
+    if (plannerRafId) {
+      cancelAnimationFrame(plannerRafId);
+      plannerRafId = 0;
+    }
+    activeJob = null;
+    S._planningDemo = false;
+    if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
+    if (clearBanner) hideRecipe();
+  }
+
+  function onConfigChanged() {
+    cancelPlanner(true);
+  }
+
+  function playPlannedGoodDemo(plan) {
+    showRecipeResult(plan);
+    resetPhysics(S, true);
+    if (!plan.found) return;
+    S.demo = {
+      type: 'good',
+      step: 'X',
+      timer: 0,
+      targetX: plan.targetX,
+      waitDur: plan.waitDur,
+      targetZ: plan.targetZ
+    };
+  }
+
+  function startAdaptiveGoodDemo() {
+    if (activeJob) {
+      cancelPlanner(true);
+      return;
+    }
+    const cached = getCachedPlan(S);
+    if (cached) {
+      playPlannedGoodDemo(cached);
+      return;
+    }
+
+    resetPhysics(S, true);
+    S._planningDemo = true;
+    if (el.btnDemoGood) el.btnDemoGood.textContent = '探索中…';
+    const job = createDemoPlannerJob(S);
+    activeJob = job;
+    showRecipeLoading(0, 20, '3戦術ゾーン走査中');
+
+    const tick = () => {
+      if (activeJob !== job) return;
+      const tStart = performance.now();
+      let st;
+      // 1フレームあたり12ms以内で進めて描画フリーズを防ぐ
+      do {
+        st = job.step();
+      } while (!st.done && (performance.now() - tStart) < 12);
+
+      if (!st.done) {
+        showRecipeLoading(st.progress, st.total, st.stageLabel);
+        plannerRafId = requestAnimationFrame(tick);
+      } else {
+        plannerRafId = 0;
+        activeJob = null;
+        S._planningDemo = false;
+        if (el.btnDemoGood) el.btnDemoGood.textContent = defaultGoodBtnText;
+        playPlannedGoodDemo(st.result);
+      }
+    };
+
+    plannerRafId = requestAnimationFrame(tick);
+  }
+
   function releaseAllHolds() {
     holdReleasers.forEach(fn => fn());
-    if (S.demo) return;
+    if (S.demo || S._planningDemo) return;
     if (S.phase === 'MOVE_X') stopMoveX(S);
     if (S.phase === 'MOVE_Z') stopMoveZ(S);
   }
@@ -180,7 +318,6 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   syncFloatPresetButtons(S.targetAngleDeg);
   applyDiagVisibility(false);
 
-  // 長押し時のブラウザメニュー・テキスト選択割り込みを抑止
   preventTouchInterruptions(el.canvas);
   preventTouchInterruptions(el.arcadeBar);
 
@@ -189,7 +326,12 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   window.addEventListener('resize', () => renderApp.resize());
 
-  // 初見ガイドの開閉
+  if (recipe && recipe.closeBtn) {
+    recipe.closeBtn.addEventListener('click', () => {
+      cancelPlanner(true);
+    });
+  }
+
   if (el.btnCloseGuide && el.guidePill) {
     el.btnCloseGuide.addEventListener('click', () => {
       el.guidePill.classList.add('is-hidden');
@@ -197,12 +339,12 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   if (el.btnShowGuide && el.guidePill) {
     el.btnShowGuide.addEventListener('click', () => {
+      cancelPlanner(true);
       el.guidePill.classList.remove('is-hidden');
       if (el.drawer) el.drawer.classList.remove('open');
     });
   }
 
-  // スマホ用カメラバー折りたたみ切替
   if (el.btnCamToggle && el.camBar) {
     el.btnCamToggle.addEventListener('click', () => {
       const collapsed = el.camBar.classList.toggle('sp-collapsed');
@@ -213,7 +355,6 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     });
   }
 
-  // 1本指回転 / 2本指ピンチズーム（setPointerCapture で枠外ドラッグ追従）
   if (el.canvas) {
     el.canvas.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -264,7 +405,6 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     }, { passive: false });
   }
 
-  // カメラバー
   if (el.btnZoomOut) {
     el.btnZoomOut.addEventListener('click', () => {
       syncCamDistReadout(renderApp.setCamDist(renderApp.cam.dist + 12));
@@ -288,7 +428,6 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     });
   });
 
-  // PiP切替
   const pipLabels = { near: '寄り', mid: '中距離', side: '真横', hook: 'フック固定', off: 'OFF' };
   document.querySelectorAll('.pip-btn').forEach(b => {
     b.addEventListener('click', () => {
@@ -300,7 +439,6 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     });
   });
 
-  // アーケード長押しボタン（pointerId 単位管理＋長押しメニュー抑止＋blur時強制解放）
   const bindHold = (btn, onPress, onRelease) => {
     if (!btn) return;
     let activePointerId = null;
@@ -339,29 +477,29 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
   bindHold(
     el.btnMoveX,
-    () => { if (!S.demo) startMoveX(S); },
-    () => { if (!S.demo) stopMoveX(S); }
+    () => { if (!S.demo && !S._planningDemo) startMoveX(S); },
+    () => { if (!S.demo && !S._planningDemo) stopMoveX(S); }
   );
   bindHold(
     el.btnMoveZ,
-    () => { if (!S.demo) startMoveZ(S); },
-    () => { if (!S.demo) stopMoveZ(S); }
+    () => { if (!S.demo && !S._planningDemo) startMoveZ(S); },
+    () => { if (!S.demo && !S._planningDemo) stopMoveZ(S); }
   );
 
-  // キーボード操作（スライダー誤爆防止・デモ中keyupガード・フォーカス喪失解除）
   window.addEventListener('keydown', (e) => {
-    if (e.repeat || S.demo || isEditableTarget(e.target)) return;
+    if (e.repeat || S.demo || S._planningDemo || isEditableTarget(e.target)) return;
     if (e.key === '1' || e.key === 'ArrowRight') {
       if (S.phase === 'IDLE') { e.preventDefault(); startMoveX(S); }
     } else if (e.key === '2' || e.key === 'ArrowUp') {
       if (S.phase === 'WAIT_Z') { e.preventDefault(); startMoveZ(S); }
     } else if (e.key === 'r' || e.key === 'R') {
+      cancelPlanner(false);
       resetPhysics(S, false);
     }
   });
 
   window.addEventListener('keyup', (e) => {
-    if (S.demo || isEditableTarget(e.target)) return;
+    if (S.demo || S._planningDemo || isEditableTarget(e.target)) return;
     if (e.key === '1' || e.key === 'ArrowRight') stopMoveX(S);
     if (e.key === '2' || e.key === 'ArrowUp') stopMoveZ(S);
   });
@@ -371,20 +509,21 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     if (document.hidden) releaseAllHolds();
   });
 
-  // 操作ボタン群
   if (el.btnReset) {
     el.btnReset.addEventListener('click', () => {
+      // 探索中なら中断。レシピ表示は手動練習用に残す
+      cancelPlanner(false);
       resetPhysics(S, false);
     });
   }
   if (el.btnDemoGood) {
     el.btnDemoGood.addEventListener('click', () => {
-      resetPhysics(S, true);
-      S.demo = { type: 'good', step: 'X', timer: 0 };
+      startAdaptiveGoodDemo();
     });
   }
   if (el.btnDemoBad) {
     el.btnDemoBad.addEventListener('click', () => {
+      cancelPlanner(true);
       resetPhysics(S, true);
       S.demo = { type: 'bad', step: 'X', timer: 0 };
     });
@@ -415,9 +554,9 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     el.btnCloseDrawer.addEventListener('click', () => el.drawer.classList.remove('open'));
   }
 
-  // 初期距離プリセット
   document.querySelectorAll('.d-btn[data-dist]').forEach(b => {
     b.addEventListener('click', () => {
+      onConfigChanged();
       document.querySelectorAll('.d-btn[data-dist]').forEach(x => x.classList.toggle('active', x === b));
       const m = b.dataset.dist;
       if (m === 'near') { S.homeX = -12; S.homeZ = 10; S.homeY = HOME_BASE_Y + 10; }
@@ -436,6 +575,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
   if (el.slHomeX) {
     el.slHomeX.addEventListener('input', () => {
+      onConfigChanged();
       clearActiveButtons('.d-btn[data-dist]');
       S.homeX = -parseFloat(el.slHomeX.value);
       if (el.valHomeX) el.valHomeX.textContent = `${Math.abs(S.homeX)} cm`;
@@ -444,6 +584,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   if (el.slHomeZ) {
     el.slHomeZ.addEventListener('input', () => {
+      onConfigChanged();
       clearActiveButtons('.d-btn[data-dist]');
       S.homeZ = parseFloat(el.slHomeZ.value);
       if (el.valHomeZ) el.valHomeZ.textContent = `${S.homeZ} cm`;
@@ -452,6 +593,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   if (el.slHomeGap) {
     el.slHomeGap.addEventListener('input', () => {
+      onConfigChanged();
       clearActiveButtons('.d-btn[data-dist]');
       const g = parseFloat(el.slHomeGap.value);
       S.homeY = HOME_BASE_Y + g;
@@ -460,11 +602,11 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
     });
   }
 
-  // 上部浮き幅プリセット（約1.5cm=6° / 約2.2cm=10° / 約3.0cm=15°）
   document.querySelectorAll('.d-btn[data-float]').forEach(b => {
     b.addEventListener('click', () => {
       const deg = parseFloat(b.dataset.float);
       if (!Number.isFinite(deg)) return;
+      onConfigChanged();
       S.targetAngleDeg = deg;
       if (el.slTargetAngle) el.slTargetAngle.value = deg;
       if (el.valTargetAngle) el.valTargetAngle.textContent = formatTargetAngleLabel(deg);
@@ -474,6 +616,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
   if (el.slTargetAngle) {
     el.slTargetAngle.addEventListener('input', () => {
+      onConfigChanged();
       S.targetAngleDeg = parseFloat(el.slTargetAngle.value);
       if (el.valTargetAngle) el.valTargetAngle.textContent = formatTargetAngleLabel(S.targetAngleDeg);
       syncFloatPresetButtons(S.targetAngleDeg);
@@ -481,39 +624,44 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   if (el.slPauseSec) {
     el.slPauseSec.addEventListener('input', () => {
+      onConfigChanged();
       S.pauseSec = parseFloat(el.slPauseSec.value);
       if (el.valPauseSec) el.valPauseSec.textContent = `${S.pauseSec.toFixed(2)} s`;
     });
   }
   if (el.slDownSpd) {
     el.slDownSpd.addEventListener('input', () => {
+      onConfigChanged();
       S.vDown = parseFloat(el.slDownSpd.value);
       if (el.valDownSpd) el.valDownSpd.textContent = `${S.vDown.toFixed(1)} cm/s`;
     });
   }
   if (el.slDelay) {
     el.slDelay.addEventListener('input', () => {
+      onConfigChanged();
       S.tDelay = parseFloat(el.slDelay.value);
       if (el.valDelay) el.valDelay.textContent = `${S.tDelay.toFixed(2)} s`;
     });
   }
   if (el.slFric) {
     el.slFric.addEventListener('input', () => {
+      onConfigChanged();
       S.plateFriction = parseFloat(el.slFric.value);
       if (el.valFric) el.valFric.textContent = S.plateFriction.toFixed(2);
     });
   }
   if (el.slMouth) {
     el.slMouth.addEventListener('input', () => {
+      onConfigChanged();
       setMouthScale(S, parseFloat(el.slMouth.value));
       if (el.valMouth) el.valMouth.textContent = `${S.mouthScale.toFixed(2)}x`;
       renderApp.rebuildHookMesh(S.hookPts);
     });
   }
 
-  // ノイズプリセット
   document.querySelectorAll('.d-btn[data-noise]').forEach(b => {
     b.addEventListener('click', () => {
+      onConfigChanged();
       document.querySelectorAll('.d-btn[data-noise]').forEach(x => x.classList.toggle('active', x === b));
       const m = b.dataset.noise;
       if (m === 'ideal') { S.nResid = 0; S.nJitter = 0; S.nVib = 0; S.nTwist = 0; }
@@ -532,6 +680,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
   if (el.slNResid) {
     el.slNResid.addEventListener('input', () => {
+      onConfigChanged();
       clearActiveButtons('.d-btn[data-noise]');
       S.nResid = parseFloat(el.slNResid.value);
       if (el.valNResid) el.valNResid.textContent = S.nResid.toFixed(2);
@@ -539,6 +688,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   if (el.slNJitter) {
     el.slNJitter.addEventListener('input', () => {
+      onConfigChanged();
       clearActiveButtons('.d-btn[data-noise]');
       S.nJitter = parseFloat(el.slNJitter.value);
       if (el.valNJitter) el.valNJitter.textContent = `${S.nJitter.toFixed(2)} s`;
@@ -546,6 +696,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   if (el.slNVib) {
     el.slNVib.addEventListener('input', () => {
+      onConfigChanged();
       clearActiveButtons('.d-btn[data-noise]');
       S.nVib = parseFloat(el.slNVib.value);
       if (el.valNVib) el.valNVib.textContent = S.nVib.toFixed(2);
@@ -553,13 +704,13 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
   }
   if (el.slNTwist) {
     el.slNTwist.addEventListener('input', () => {
+      onConfigChanged();
       clearActiveButtons('.d-btn[data-noise]');
       S.nTwist = parseFloat(el.slNTwist.value);
       if (el.valNTwist) el.valNTwist.textContent = S.nTwist.toFixed(2);
     });
   }
 
-  // エラーパネル操作
   if (el.btnErrCopy) {
     el.btnErrCopy.addEventListener('click', () => {
       const text = el.errText ? el.errText.textContent : '';
@@ -573,6 +724,7 @@ export function bindUiEvents({ el, S, renderApp, uiState, onErrorReset }) {
 
   if (el.btnErrReset) {
     el.btnErrReset.addEventListener('click', () => {
+      cancelPlanner(true);
       onErrorReset();
     });
   }

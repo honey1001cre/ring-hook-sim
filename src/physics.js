@@ -1,4 +1,4 @@
-// 6-DOF XPBD剛体物理コア v4.6.1（DOM / Three.js 完全非依存・Web Worker対応設計）
+// 6-DOF XPBD剛体物理コア v4.8（DOM / Three.js 完全非依存・Web Worker対応設計）
 
 import {
   G,
@@ -71,7 +71,7 @@ export function createSimState(options = {}) {
     // 乱数源（テスト・Monte Carlo用に差し替え可能）
     rng,
 
-    // 台・距離設定（実機標準デフォルト v4.6）
+    // 台・距離設定（実機標準デフォルト）
     homeX: -22.0,
     homeZ: 20.0,
     homeY: 48.0,        // リング下端中心=18cm、フック外径との実隙間約14.7cm
@@ -184,20 +184,17 @@ export function setMouthScale(S, mouthScale) {
 }
 
 export function getHeadLowY(S) {
-  // 目標傾き角 α (0°〜80°) からリング上端高さ h = 2R * sin(α) -> headLowY = L_CHAIN + h + rRing
   const rad = clamp(S.targetAngleDeg, 0, 80) * Math.PI / 180;
   const hPin = 2.0 * R * Math.sin(rad) + rRing;
   return L_CHAIN + hPin;
 }
 
 export function getEstimatedTopFloatCm(targetAngleDeg) {
-  // 3D接地時の鎖のわずかな傾き分(+0.45cm)を含めた上部浮き幅目安
   const rad = clamp(targetAngleDeg, 0, 80) * Math.PI / 180;
   return 2.0 * R * Math.sin(rad) + 0.45;
 }
 
 export function getRingHookClearance(S) {
-  // リング下端外径とフック上端外径の実隙間 (cm)
   return (S.py - R - rRing) - (HOOK_TOP_Y + rHook + S.plateLift);
 }
 
@@ -328,7 +325,6 @@ function applyVelFriction(S, rx, ry, rz, nx, ny, nz, mu, lamN, h, canPlate) {
   const ty = vty * invVt;
   const tz = vtz * invVt;
 
-  // プレート静止時（plateLift <= 0.001）は下向き(ty < 0)へ動けないため有効質量を無限大扱い
   const plateCanMoveTan = canPlate && (ty > 0 || S.plateLift > 0.001);
   const wRingTan = computeGenInvMass(S, rx, ry, rz, tx, ty, tz);
   const wPlateTan = plateCanMoveTan ? INV_M_PLATE * (ty * ty) : 0;
@@ -458,14 +454,21 @@ export function resetPhysics(S, hard = false) {
 export function stepDemo(S, dt) {
   if (!S.demo) return;
   const d = S.demo;
-  const targetX = d.type === 'good' ? 3.2 : 0.0;
-  const waitDur = d.type === 'good' ? 0.90 : 0.20;
+  const targetX = Number.isFinite(d.targetX) ? d.targetX : (d.type === 'good' ? 3.2 : 0.0);
+  const waitDur = Number.isFinite(d.waitDur) ? Math.max(0, d.waitDur) : (d.type === 'good' ? 0.90 : 0.20);
+  const targetZ = Number.isFinite(d.targetZ) ? d.targetZ : 0.0;
+
   if (d.step === 'X') {
     if (S.phase === 'IDLE') startMoveX(S);
-    if (S.hx >= targetX) {
+    if (S.hx >= targetX || S.hx >= BOUND_X_MAX) {
       stopMoveX(S);
-      d.step = 'WAIT';
-      d.timer = 0;
+      if (waitDur <= 0) {
+        startMoveZ(S);
+        d.step = 'Z';
+      } else {
+        d.step = 'WAIT';
+        d.timer = 0;
+      }
     }
   } else if (d.step === 'WAIT') {
     d.timer += dt;
@@ -474,7 +477,7 @@ export function stepDemo(S, dt) {
       d.step = 'Z';
     }
   } else if (d.step === 'Z') {
-    if (S.hz <= 0.0) {
+    if (S.hz <= targetZ || S.hz <= BOUND_Z_MIN) {
       stopMoveZ(S);
       d.step = 'RUN';
     }
@@ -484,13 +487,11 @@ export function stepDemo(S, dt) {
 }
 
 export function stepSub(S, h = FIXED_DT) {
-  // サブステップごとに接触プールと摩擦接触バッファを初期化
   S.contactPoolCount = 0;
   S._floorPoolCount = 0;
   S._hookPoolCount = 0;
   S._fcCount = 0;
 
-  // クレーン状態機械（稼働端クランプ時は速度と擬似加速度を0に落とす）
   const prevHvx = S.hvx;
   const prevHvz = S.hvz;
   const targetHvx = (S.phase === 'MOVE_X' && S.holdX) ? VX_HEAD : 0;
@@ -560,7 +561,6 @@ export function stepSub(S, h = FIXED_DT) {
     S.timer += h;
   }
 
-  // 前状態退避（非有限チェック用の安全な直前値）
   const safePpx = Number.isFinite(S.px) ? S.px : S.homeX;
   const safePpy = Number.isFinite(S.py) ? S.py : S.homeY - L_CHAIN - R;
   const safePpz = Number.isFinite(S.pz) ? S.pz : S.homeZ;
@@ -579,7 +579,6 @@ export function stepSub(S, h = FIXED_DT) {
   S.pqw = safePqw;
   S.platePrevLift = safePrevLift;
 
-  // 予測ステップ（低空気抵抗の自然振り子＋sqrt(h)スケールの確率外乱）
   const sqrtH = Math.sqrt(h);
   const linDamp = Math.exp(-LIN_DAMP_RATE * h);
   const angDamp = Math.exp(-ANG_DAMP_RATE * h);
@@ -592,7 +591,6 @@ export function stepSub(S, h = FIXED_DT) {
   S.wy *= angDamp;
   S.wz *= angDamp;
 
-  // チェーン張力連動・特異点ガード付きの自然なねじり回転モデル
   qRot(0, R, 0, S.qx, S.qy, S.qz, S.qw, S._tA);
   const pinDist = safeSqrt(
     (S.hx - (S.px + S._tA[0])) ** 2
@@ -636,7 +634,6 @@ export function stepSub(S, h = FIXED_DT) {
     S.plateVel = 0;
   }
 
-  // XPBD 4反復（位置法線制約のみを解き、累積λNを摩擦パスへ渡す）
   let frameContacts = 0;
   const halfW = PLATE_W * 0.5;
   const halfD = PLATE_D * 0.5;
@@ -678,7 +675,6 @@ export function stepSub(S, h = FIXED_DT) {
 
       if (inPlate) {
         if (!plateFloating) {
-          // 静止プレート上面 (= y=0)
           const pen = S.plateLift - (wy - rRing);
           if (pen > 0) {
             const wRing = computeGenInvMass(S, S._tA[0], S._tA[1], S._tA[2], 0, 1, 0);
@@ -690,7 +686,6 @@ export function stepSub(S, h = FIXED_DT) {
             }
           }
         } else {
-          // 浮上プレート：上面／下面スラブ判定（下面からのワープ射出を防止）
           const plateBot = S.plateLift - PLATE_H;
           const plateMid = S.plateLift - PLATE_H * 0.5;
           if (wy >= plateMid) {
@@ -723,7 +718,6 @@ export function stepSub(S, h = FIXED_DT) {
         }
       }
 
-      // プレート外、または浮上プレートの下にある筐体底面 y=0（地下潜り込み防止）
       if (!inPlate || plateFloating) {
         if (hitThisPoint) {
           qRot(floorCos[i], floorSin[i], 0, S.qx, S.qy, S.qz, S.qw, S._tA);
@@ -805,7 +799,6 @@ export function stepSub(S, h = FIXED_DT) {
                 rx, ry, rz, nx, ny, nz, lam, S.hookFriction,
                 canLift ? 1 : 0
               );
-              // 位置・姿勢変更直後にリング頂点キャッシュを同期（多重押し出し・腕ズレ防止）
               if (moved) {
                 updateRingSegWorld(S);
                 p1x = S._segWorldX[i]; p1y = S._segWorldY[i]; p1z = S._segWorldZ[i];
@@ -856,7 +849,7 @@ export function stepSub(S, h = FIXED_DT) {
     S.plateVel = 0;
   }
 
-  // XPBD 速度レベル摩擦パス（全反復の累積λNに対して1回適用）
+  // XPBD 速度レベル摩擦パス
   for (let k = 0; k < S._fcCount; k++) {
     applyVelFriction(
       S,
@@ -876,7 +869,6 @@ export function stepSub(S, h = FIXED_DT) {
   }
   if (S.plateLift > S.maxLift) S.maxLift = S.plateLift;
 
-  // FPS独立の接触減衰
   if (frameContacts > 0) {
     const cd = Math.exp(-CONTACT_DAMP_RATE * h);
     S.vx *= cd;
@@ -899,7 +891,6 @@ export function stepSub(S, h = FIXED_DT) {
     S.wz *= s;
   }
 
-  // 全状態 isFinite ガード（NaN 永久張り付き防止）
   const ringOk = Number.isFinite(S.px) && Number.isFinite(S.py) && Number.isFinite(S.pz)
     && Number.isFinite(S.qx) && Number.isFinite(S.qy) && Number.isFinite(S.qz) && Number.isFinite(S.qw)
     && Number.isFinite(S.vx) && Number.isFinite(S.vy) && Number.isFinite(S.vz)
@@ -925,7 +916,6 @@ export function stepSub(S, h = FIXED_DT) {
   S.contacts = frameContacts;
 }
 
-// 固定480Hzアキュムレータで simDt 秒進める（FPS・スロー倍率非依存）
 export function advanceSimulation(S, simDt) {
   if (!Number.isFinite(simDt) || simDt <= 0) return 0;
   S.accum = Math.min(S.accum + simDt, FIXED_DT * MAX_STEPS_PER_FRAME);
